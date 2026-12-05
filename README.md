@@ -1,0 +1,183 @@
+# keybroker (prototype)
+
+**Let AI agents use your API keys without ever seeing them.**
+
+Your real keys go into an encrypted vault. Your agent gets *phantom tokens*
+(`kb_...`) that only work through a broker on `127.0.0.1`. The broker checks
+the token and the request against your rules, then adds the real key only on
+the way to the one website that key belongs to.
+
+```
+ Agent / SDK  ──phantom token──▶  keybroker (127.0.0.1)  ──real key──▶  api.openai.com
+ (Claude Code,                    • checks token                        (only this host)
+  Codex, scripts)                 • checks method/path rules
+                                  • daily cap
+                                  • redacts the key from responses
+                                  • writes a tamper-evident audit log
+```
+
+If a prompt injection makes your agent run `cat .env` or `printenv`, the
+attacker gets a `kb_` token that is useless anywhere except your own machine,
+and even there it can only do what your rules allow.
+
+> **Status: prototype.** Tested, but not audited. Try it with test keys or keys
+> that have low spend limits set at the provider, not your production keys.
+
+---
+
+## Build
+
+Needs Go 1.24+. There are **zero third-party dependencies** (standard library
+only), so there's nothing for a supply-chain attacker to poison.
+
+```bash
+go build -trimpath -o keybroker ./cmd/keybroker
+go test -race ./...
+```
+
+Build it yourself from source rather than downloading binaries from strangers.
+That's the whole point of a security tool.
+
+## Quick start
+
+```bash
+./keybroker init                       # choose a vault passphrase (12+ chars)
+
+# Option A: move keys out of an existing .env (dry run first)
+./keybroker migrate-env path/to/.env
+./keybroker migrate-env path/to/.env --yes
+
+# Option B: add keys one at a time (input is hidden)
+./keybroker add openai
+./keybroker add anthropic
+./keybroker add github                 # read-only by default (GET/HEAD)
+
+./keybroker run                        # start the broker (asks for the passphrase)
+```
+
+After `migrate-env`, your `.env` looks like this:
+
+```
+OPENAI_API_KEY=kb_IbjPedJ_4aeFZzQ4Pc_Dhn2lD6g1mj1WJw1uoUNgXvg
+OPENAI_BASE_URL=http://127.0.0.1:8787/s/openai/v1
+ANTHROPIC_API_KEY=kb_q0dvbsVt_jpWVAaZ98k125mKI1hGK7sVnbulgcmcqTk
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787/s/anthropic
+```
+
+The official OpenAI and Anthropic SDKs read `*_BASE_URL` and `*_API_KEY`, so
+most code works unchanged. For other tools, set the tool's "base URL" or
+"API endpoint" setting to the local URL shown by `keybroker list`; check that
+tool's docs for the exact setting name.
+
+### Custom APIs
+
+```bash
+./keybroker add stripe-test \
+  --upstream https://api.stripe.com \
+  --header Authorization --format "Bearer {secret}" \
+  --allow "GET:/v1/" --allow "POST:/v1/payment_intents" \
+  --cap 200 --env STRIPE_API_KEY
+```
+
+### Other commands
+
+| Command | What it does |
+|---|---|
+| `keybroker list` | Services, rules and today's usage. Never shows secrets. |
+| `keybroker env` | Prints `export *_BASE_URL=...` lines for your shell. |
+| `keybroker remove <name>` | Deletes a service and its key. |
+| `keybroker add <name> --replace` | Rotates a key and issues a new phantom token. |
+| `keybroker verify-audit` | Checks the audit log hasn't been edited. |
+
+Files live in `~/.keybroker/` (override with `KEYBROKER_HOME`): `config.json`,
+`vault.json`, `audit.log` and `usage.json`, all mode `0600` in a `0700` folder.
+
+---
+
+## Security design
+
+Every item below is covered by a test (`go test ./...`) or was shown in the
+end-to-end demo.
+
+| Defense | What it stops |
+|---|---|
+| **Phantom tokens**, stored only as SHA-256 hashes and compared in constant time | A leaked `.env` or config file gives attackers nothing usable |
+| **Key pinned to one HTTPS host**; upstream must be `https://host` with no path | Sending your OpenAI key anywhere other than OpenAI |
+| **Real key can't be used as a token**; one service's token can't unlock another | Token confusion between services |
+| **Default-deny method and path rules** (GitHub preset is read-only) | "Delete this repo"-style actions, even from a hijacked agent |
+| **Path hardening**: rejects `..`, `.`, `//` and encoded slashes | Escaping an allowed prefix (`/v1/../admin`) |
+| **Daily request caps**, persisted so a restart doesn't reset them | Runaway loops and drained budgets |
+| **Loopback-only listener**; refuses to start on `0.0.0.0` | Exposing your keys to your network |
+| **Exact `Host` header check** | DNS-rebinding attacks from malicious web pages |
+| **Rejects requests carrying `Origin` / `Sec-Fetch-Site`** | Web pages in your browser calling the broker |
+| **Strips `Authorization`, `X-Api-Key` and `Cookie` before forwarding; drops `Set-Cookie` coming back** | Phantom tokens or cookies leaking upstream |
+| **Response redaction**, including keys split across stream chunks | An upstream echoing the key back into the agent's context |
+| **Ignores `HTTPS_PROXY`** for upstream calls; TLS 1.2+ | A tampered environment rerouting secret-bearing traffic |
+| **Vault**: AES-256-GCM, PBKDF2-SHA256 at 600k iterations, header bound as AAD, weak settings refused | Offline reading of keys; downgrading the KDF |
+| **No passphrase from env vars or files** | Agents reading the passphrase the same way they'd read `.env` |
+| **HMAC-chained audit log** (key held in the vault); broker refuses to start if the log was edited | Attackers quietly deleting or rewriting history |
+| **Refuses files with group/other permissions** | Other users on the machine reading your vault or config |
+| **Atomic writes** | Crashes corrupting the vault or config |
+
+### Why not the OS keychain?
+
+We checked. On macOS and Linux, keychain entries created through the
+`security` / `secret-tool` command-line tools can usually be read back by
+**any process running as you**, including an AI agent running shell
+commands. A passphrase the agent never sees is stronger against that threat.
+The right long-term answer is hardware-backed storage with a user-presence
+check (Touch ID or Secure Enclave via a signed native helper), or running the
+broker as a separate OS user. Both are on the roadmap.
+
+## Threat model and known limits (read this)
+
+**Designed to protect against**
+- Prompt injection that tries to read keys from files, env vars or logs
+- Agents or scripts sending keys to the wrong host
+- Agents doing more than they should with a key (writes, deletes, runaway loops)
+- Leaked `.env` and config files, and edited audit logs
+
+**Not protected yet**
+- **An attacker with full control of your user account.** They could keylog
+  your passphrase, attach a debugger to the broker (`ptrace` is limited by
+  default on many Linux distros, and macOS restricts it, but don't rely on
+  that), or kill it. Planned: separate OS user mode and hardware-backed keys.
+- **Weak passphrases.** The vault file can be brute-forced offline. Use a long
+  passphrase.
+- **Anything the rules allow.** If your rules allow `POST /v1/`, a hijacked
+  agent can make those calls, up to the cap. Keep rules tight.
+- **Caps count requests, not dollars or tokens.** Also set spend limits at the
+  provider.
+- **Redaction only catches the exact key string**, not encoded versions such
+  as base64. In streams it holds back a few bytes until the next chunk.
+- **Windows:** file-permission checks are skipped and the passphrase prompt
+  may echo. Use WSL for now.
+- **New services need a broker restart.** A lost phantom token means
+  `add --replace`.
+- **Not independently audited.**
+
+## Roadmap (from the product plan)
+
+1. **Phase 1 (this prototype):** vault, phantom tokens, policies, caps, audit.
+   Next steps: dollar/token spend caps for AI APIs, `keybroker exec -- claude`
+   wrapper, Touch ID / Secure Enclave helper on macOS, separate-user mode.
+2. **Phase 2:** MCP gateway, per-session short-lived tokens, phone approval
+   for risky actions, prompt-injection check on tool results (optionally with
+   a local model).
+3. **Phase 3:** server/homelab mode (Docker, KMS/TPM), multi-user OAuth.
+4. **Phase 4:** cloud control plane that holds **no keys**; signed policies only.
+5. **Phase 5:** public threat model, fuzzing, signed reproducible releases,
+   third-party audit, bug bounty.
+
+## Layout
+
+```
+cmd/keybroker/        CLI
+internal/broker/      proxy, phantom tokens, caps, redaction (+ tests)
+internal/vault/       encrypted vault (+ tests)
+internal/audit/       HMAC-chained audit log (+ tests)
+internal/config/      services, presets, validation (+ tests)
+internal/envfile/     .env rewriting (+ tests)
+internal/prompt/      hidden terminal input (no dependencies)
+internal/fsutil/      atomic 0600 writes, permission checks
+```

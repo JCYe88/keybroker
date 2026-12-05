@@ -1,0 +1,234 @@
+// Package config defines keybroker's services, policies and presets.
+//
+// The config file never contains real secrets. It holds only the SHA-256
+// hash of each service's phantom token, so a leaked config reveals nothing
+// an attacker can use.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+
+	"keybroker/internal/fsutil"
+)
+
+// Rule allows requests whose method is listed and whose path starts with PathPrefix.
+type Rule struct {
+	Methods    []string `json:"methods"`
+	PathPrefix string   `json:"path_prefix"`
+}
+
+// Service is one upstream API the broker can sign requests for.
+type Service struct {
+	Name            string `json:"name"`
+	Upstream        string `json:"upstream"`          // https://host only; keys are pinned to this host
+	AuthHeader      string `json:"auth_header"`       // header the real secret is sent in
+	AuthFormat      string `json:"auth_format"`       // e.g. "Bearer {secret}"
+	PhantomSHA256   string `json:"phantom_sha256"`    // hash of the placeholder token agents use
+	Allow           []Rule `json:"allow"`             // default deny: anything not matched is refused
+	DailyRequestCap int    `json:"daily_request_cap"` // 0 = no cap (not recommended)
+	EnvVar          string `json:"env_var,omitempty"`
+	BaseURLEnv      string `json:"base_url_env,omitempty"`
+	BaseURLSuffix   string `json:"base_url_suffix,omitempty"`
+}
+
+// Config is the on-disk configuration.
+type Config struct {
+	Version  int                 `json:"version"`
+	Listen   string              `json:"listen"`
+	Services map[string]*Service `json:"services"`
+}
+
+// DefaultListen is loopback-only on purpose.
+const DefaultListen = "127.0.0.1:8787"
+
+var (
+	nameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+	headerRE = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	methods  = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true}
+	// Headers that must never carry the injected secret.
+	forbiddenAuthHeaders = map[string]bool{"host": true, "cookie": true, "content-length": true, "transfer-encoding": true, "connection": true}
+)
+
+// Presets are safe starting points. Note GitHub defaults to read-only.
+func Presets() map[string]Service {
+	return map[string]Service{
+		"openai": {
+			Upstream:        "https://api.openai.com",
+			AuthHeader:      "Authorization",
+			AuthFormat:      "Bearer {secret}",
+			Allow:           []Rule{{Methods: []string{"GET", "POST"}, PathPrefix: "/v1/"}},
+			DailyRequestCap: 1000,
+			EnvVar:          "OPENAI_API_KEY",
+			BaseURLEnv:      "OPENAI_BASE_URL",
+			BaseURLSuffix:   "/v1",
+		},
+		"anthropic": {
+			Upstream:        "https://api.anthropic.com",
+			AuthHeader:      "x-api-key",
+			AuthFormat:      "{secret}",
+			Allow:           []Rule{{Methods: []string{"GET", "POST"}, PathPrefix: "/v1/"}},
+			DailyRequestCap: 1000,
+			EnvVar:          "ANTHROPIC_API_KEY",
+			BaseURLEnv:      "ANTHROPIC_BASE_URL",
+		},
+		"github": {
+			Upstream:        "https://api.github.com",
+			AuthHeader:      "Authorization",
+			AuthFormat:      "Bearer {secret}",
+			Allow:           []Rule{{Methods: []string{"GET", "HEAD"}, PathPrefix: "/"}},
+			DailyRequestCap: 2000,
+			EnvVar:          "GITHUB_TOKEN",
+		},
+	}
+}
+
+// PresetForEnvVar finds the preset whose env var matches, for .env migration.
+func PresetForEnvVar(envVar string) (string, bool) {
+	for name, p := range Presets() {
+		if p.EnvVar == envVar {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// New returns an empty config.
+func New() *Config {
+	return &Config{Version: 1, Listen: DefaultListen, Services: map[string]*Service{}}
+}
+
+// Load reads and validates the config, refusing files other users can access.
+func Load(path string) (*Config, error) {
+	if err := fsutil.CheckPrivate(path); err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c Config
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if c.Services == nil {
+		c.Services = map[string]*Service{}
+	}
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// Save validates and writes the config atomically with 0600 permissions.
+func (c *Config) Save(path string) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, append(raw, '\n'))
+}
+
+// Validate enforces the safety rules. The broker refuses to start on any failure.
+func (c *Config) Validate() error {
+	if c.Version != 1 {
+		return fmt.Errorf("unsupported config version %d", c.Version)
+	}
+	host, port, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return fmt.Errorf("listen address %q: %w", c.Listen, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("listen address must be a loopback IP like 127.0.0.1, got %q (never expose the broker to the network)", host)
+	}
+	if port == "" || port == "0" {
+		return errors.New("listen address needs a fixed port")
+	}
+	for name, s := range c.Services {
+		if s == nil {
+			return fmt.Errorf("service %q is empty", name)
+		}
+		if s.Name != name {
+			return fmt.Errorf("service key %q does not match name %q", name, s.Name)
+		}
+		if err := s.Validate(); err != nil {
+			return fmt.Errorf("service %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// Validate checks one service.
+func (s *Service) Validate() error {
+	if !nameRE.MatchString(s.Name) {
+		return errors.New("name must be lowercase letters, digits or dashes (max 32)")
+	}
+	u, err := url.Parse(s.Upstream)
+	if err != nil {
+		return fmt.Errorf("upstream: %w", err)
+	}
+	if u.Scheme != "https" {
+		return errors.New("upstream must use https (secrets are never sent over plain http)")
+	}
+	if u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("upstream must be just https://host[:port] with no path, query or credentials")
+	}
+	s.Upstream = strings.TrimSuffix(s.Upstream, "/")
+	if !headerRE.MatchString(s.AuthHeader) || forbiddenAuthHeaders[strings.ToLower(s.AuthHeader)] {
+		return fmt.Errorf("auth_header %q is not allowed", s.AuthHeader)
+	}
+	if strings.Count(s.AuthFormat, "{secret}") != 1 || strings.ContainsAny(s.AuthFormat, "\r\n") {
+		return errors.New(`auth_format must contain "{secret}" exactly once and no newlines`)
+	}
+	if len(s.PhantomSHA256) != 64 {
+		return errors.New("missing phantom token hash")
+	}
+	if len(s.Allow) == 0 {
+		return errors.New("at least one allow rule is required (default is deny)")
+	}
+	for i, r := range s.Allow {
+		if !strings.HasPrefix(r.PathPrefix, "/") {
+			return fmt.Errorf("allow[%d]: path_prefix must start with /", i)
+		}
+		if len(r.Methods) == 0 {
+			return fmt.Errorf("allow[%d]: needs at least one method", i)
+		}
+		for _, m := range r.Methods {
+			if !methods[m] {
+				return fmt.Errorf("allow[%d]: unsupported method %q", i, m)
+			}
+		}
+	}
+	if s.DailyRequestCap < 0 {
+		return errors.New("daily_request_cap cannot be negative")
+	}
+	return nil
+}
+
+// Names returns service names sorted, for stable output.
+func (c *Config) Names() []string {
+	out := make([]string, 0, len(c.Services))
+	for n := range c.Services {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// BaseURL is the local URL an SDK should use instead of the real API.
+func (c *Config) BaseURL(s *Service) string {
+	return "http://" + c.Listen + "/s/" + s.Name + s.BaseURLSuffix
+}
