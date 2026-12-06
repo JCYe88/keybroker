@@ -69,6 +69,16 @@ most code works unchanged. For other tools, set the tool's "base URL" or
 "API endpoint" setting to the local URL shown by `keybroker list`; check that
 tool's docs for the exact setting name.
 
+If your `.env` sets `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` to a host other
+than the provider's own (for example a LiteLLM server or a proxy),
+`migrate-env` skips that key and leaves both lines unchanged, because the
+key belongs to that other host, not to OpenAI or Anthropic. The skip message
+shows the detected host and the `add --upstream` command to use, for example:
+
+```bash
+./keybroker add openai --upstream https://api.eigansys.com
+```
+
 ### Custom APIs
 
 ```bash
@@ -154,6 +164,9 @@ broker as a separate OS user. Both are on the roadmap.
   may echo. Use WSL for now.
 - **New services need a broker restart.** A lost phantom token means
   `add --replace`.
+- **`migrate-env` reads only the `.env` file you point it at.** Keys sitting
+  in your shell environment or in other config files are not detected or
+  moved.
 - **Not independently audited.**
 
 ## Roadmap (from the product plan)
