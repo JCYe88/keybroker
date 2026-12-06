@@ -30,7 +30,7 @@ func TestDecoyMatchChecksAllHashes(t *testing.T) {
 		}
 	}
 
-	_, randomToken, err := NewPhantom()
+		randomToken, _, err := NewPhantom()
 	if err != nil {
 		t.Fatal(err)
 	}

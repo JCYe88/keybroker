@@ -605,7 +605,7 @@ func TestDecoyNeverForwarded(t *testing.T) {
 func TestDecoyResponseMatchesUnknownToken(t *testing.T) {
 	h := newHarness(t, nil, nil)
 	decoy := h.addDecoy("old-env-file")
-	_, randomToken, err := NewPhantom()
+		randomToken, _, err := NewPhantom()
 	if err != nil {
 		t.Fatal(err)
 	}
