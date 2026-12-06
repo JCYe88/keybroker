@@ -6,7 +6,7 @@ Instructions for any AI coding agent working in this repository (pi.dev, Claude 
 
 keybroker lets AI agents use API keys without seeing them. Real keys live in an encrypted vault on the user's machine. Agents get phantom tokens (`kb_...`). A localhost proxy checks each request against per-service rules and injects the real key only for the one upstream host that key belongs to. We never hold user keys, and that design constraint overrides convenience.
 
-Roadmap and acceptance criteria: [docs/ROADMAP.md](docs/ROADMAP.md).
+Roadmap and acceptance criteria: [docs/ROADMAP.md](docs/ROADMAP.md). Design decisions already made, and why: [docs/DECISIONS.md](docs/DECISIONS.md). Read it before proposing a design that contradicts one of them.
 
 ## Roles
 
