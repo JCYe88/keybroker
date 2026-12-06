@@ -33,11 +33,11 @@ Caps currently reset at 00:00 UTC, which is 4pm in California.
 - [x] `list` shows when the cap resets.
 - [x] Existing `usage.json` files keep working.
 
-### KB-005: Clarify decision vs upstream status (status: todo)
+### KB-005: Clarify decision vs upstream status (status: done)
 Audit entries show `"decision":"allow","status":401`, which reads as a contradiction.
-- [ ] README explains that `status` is the upstream's answer.
-- [ ] `verify-audit` gains `--show` to print entries in a readable table with an "upstream" column.
-- [ ] The audit JSON format does not change (old logs still verify).
+- [x] README explains that `status` is the upstream's answer.
+- [x] `verify-audit` gains `--show` to print entries in a readable table with an "upstream" column.
+- [x] The audit JSON format does not change (old logs still verify).
 
 ### KB-006: Audit write failures fail closed (status: todo)
 `broker.log` ignores audit write errors (`_ = b.audit.Append(e)`). A full disk would let requests through unlogged.
