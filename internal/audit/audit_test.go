@@ -227,6 +227,80 @@ func TestVerifiesLogWrittenBeforeKB005(t *testing.T) {
 	}
 }
 
+// TestAppendFailureIsSticky is the fail-closed contract for the broker: the
+// first Append failure is kept, every later Append fails with an error that
+// wraps it, and nothing more is written to the file. It defends against a
+// full disk or an unrewritable log letting requests through unlogged.
+func TestAppendFailureIsSticky(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	l, err := Open(path, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Err() != nil {
+		t.Fatalf("fresh log reports Err() = %v, want nil", l.Err())
+	}
+	if err := l.Append(Entry{Service: "openai", Method: "GET", Path: "/v1/models", Decision: "allow"}); err != nil {
+		t.Fatal(err)
+	}
+	if l.Err() != nil {
+		t.Fatalf("healthy log reports Err() = %v, want nil", l.Err())
+	}
+	// Close the file to force a write failure.
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	first := l.Append(Entry{Service: "openai", Method: "GET", Path: "/v1/x", Decision: "allow"})
+	if first == nil {
+		t.Fatal("Append on a closed log must fail")
+	}
+	if l.Err() == nil {
+		t.Fatal("Err() must be non-nil after a failed Append")
+	}
+	second := l.Append(Entry{Service: "openai", Method: "GET", Path: "/v1/y", Decision: "allow"})
+	if second == nil {
+		t.Fatal("Append after a failure must fail")
+	}
+	if !errors.Is(second, first) {
+		t.Errorf("second error %v does not wrap the first %v", second, first)
+	}
+	raw, _ := os.ReadFile(path)
+	if lines := strings.Count(strings.TrimRight(string(raw), "\n"), "\n") + 1; lines != 1 {
+		t.Errorf("file holds %d lines, want 1 (failed appends must write nothing)", lines)
+	}
+}
+
+// TestAppendFailureKeepsChainState proves a failed Append leaves Seq and the
+// chain state untouched: the file still verifies with exactly the entries
+// written before the failure, so restarting on a recovered disk continues
+// the chain instead of corrupting it.
+func TestAppendFailureKeepsChainState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	l, err := Open(path, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := []Entry{
+		{Service: "openai", Method: "GET", Path: "/v1/models", Decision: "allow"},
+		{Service: "openai", Method: "POST", Path: "/v1/chat/completions", Decision: "allow"},
+	}
+	for _, e := range good {
+		if err := l.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(Entry{Service: "openai", Method: "GET", Path: "/v1/boom", Decision: "allow"}); err == nil {
+		t.Fatal("Append on a closed log must fail")
+	}
+	n, err := Verify(path, testKey())
+	if err != nil || n != 2 {
+		t.Fatalf("Verify: n=%d err=%v, want 2 entries with a nil error", n, err)
+	}
+}
+
 func testKey() []byte { return []byte(strings.Repeat("k", 32)) }
 
 func newTestLog(t *testing.T, entries []Entry) string {
