@@ -63,3 +63,8 @@ Format: ID, date, decision, why, revisit when.
 **Decision:** keybroker's protections must hold when an attacker has read the full source code. No hidden endpoints, obscured checks or security-by-obscurity.
 **Why:** The project will be open source. In the Pipedream incident, a stolen copy of source code helped the attacker find the next bug.
 **Revisit when:** never.
+
+## D-013: Spend-cap prices are user-maintained in config (2026-12-06)
+**Decision:** The KB-010 spend-cap price table lives in config.json and is written and maintained by the user. keybroker ships no prices and never fetches or updates them. A service with a spend cap must set cost_format and at least one price entry, or config validation refuses to start the broker.
+**Why:** Shipped price defaults go stale the moment a provider changes a price, and a stale price makes a spend cap lie. A user-maintained table can be wrong, but it is wrong in a place the user chose and can check. Joey's decision.
+**Revisit when:** a trusted, versioned price source appears that can be verified offline.

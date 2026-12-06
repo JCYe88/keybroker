@@ -17,6 +17,13 @@ import (
 // its token, so a test can present it. The config is revalidated so a rule
 // violation fails the test at setup, not inside ServeHTTP.
 func (h *harness) addAgent(name string, capN int) string {
+	return h.addAgentSpend(name, capN, "")
+}
+
+// addAgentSpend registers a named agent token with an optional spend cap
+// (KB-010) and returns its token. The service must already carry a cost
+// format and prices for the config to validate.
+func (h *harness) addAgentSpend(name string, capN int, spendCapUSD string) string {
 	t := h.t
 	t.Helper()
 	token, hash, err := NewPhantom()
@@ -25,10 +32,11 @@ func (h *harness) addAgent(name string, capN int) string {
 	}
 	svc := h.cfg.Services["openai"]
 	svc.Agents = append(svc.Agents, config.AgentToken{
-		Name:            name,
-		PhantomSHA256:   hash,
-		DailyRequestCap: capN,
-		Created:         "2026-01-02T03:04:05Z",
+		Name:             name,
+		PhantomSHA256:    hash,
+		DailyRequestCap:  capN,
+		DailySpendCapUSD: spendCapUSD,
+		Created:          "2026-01-02T03:04:05Z",
 	})
 	if err := h.cfg.Validate(); err != nil {
 		t.Fatal(err)

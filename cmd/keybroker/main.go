@@ -489,8 +489,12 @@ func listServices(w io.Writer, p paths) error {
 		if s.DailyRequestCap > 0 {
 			capS = strconv.Itoa(s.DailyRequestCap) + "/day"
 		}
-		fmt.Fprintf(w, "%s\n  upstream: %s (key pinned to this host)\n  local:    %s\n  usage:    %d today, %s\n  allow:\n",
+		fmt.Fprintf(w, "%s\n  upstream: %s (key pinned to this host)\n  local:    %s\n  usage:    %d today, %s\n",
 			n, s.Upstream, cfg.BaseURL(s), u.Today(n, now), capS)
+		if line := spendLine(s.DailySpendCapUSD, u.SpendToday(n, now)); line != "" {
+			fmt.Fprintf(w, "  spend:    %s\n", line)
+		}
+		fmt.Fprintf(w, "  allow:\n")
 		for _, r := range s.Allow {
 			fmt.Fprintf(w, "    %s %s*\n", strings.Join(r.Methods, ","), r.PathPrefix)
 		}
@@ -511,16 +515,32 @@ func listServices(w io.Writer, p paths) error {
 	return nil
 }
 
+// spendLine renders the "spent $X.XX of $Y.YY today" line for a service or
+// agent with a daily spend cap (KB-010). It returns "" when the cap is
+// empty, so configurations without spend caps print no spend line. The cap
+// comes from the config as a decimal string and is shown as typed; the
+// spent amount is today's micro-dollar total in dollars with 2 decimals.
+func spendLine(capUSD string, spentMicro int64) string {
+	if capUSD == "" {
+		return ""
+	}
+	return fmt.Sprintf("spent $%.2f of $%s today", float64(spentMicro)/1e6, capUSD)
+}
+
 // agentTokenLine renders one per-token line for `list`: the agent name,
 // today's count, the cap that governs it, and the revoked date when the
 // token is disabled. A revoked token's count still prints: the running
 // broker may have charged it before the restart that applies the revoke.
+// An agent with a spend cap gets its spend appended on the same line.
 func agentTokenLine(service string, a config.AgentToken, u *broker.Usage, now time.Time) string {
 	line := fmt.Sprintf("    %s\t%d today, ", a.Name, u.TodayAgent(service, a.Name, now))
 	if a.DailyRequestCap > 0 {
 		line += strconv.Itoa(a.DailyRequestCap) + "/day"
 	} else {
 		line += "service cap only"
+	}
+	if spend := spendLine(a.DailySpendCapUSD, u.SpendToday(service+"/"+a.Name, now)); spend != "" {
+		line += ", " + spend
 	}
 	if a.Revoked != "" {
 		line += ", revoked " + revokedDate(a.Revoked)

@@ -221,6 +221,65 @@ openai
     old     1 today, service cap only, revoked 2026-01-03
 ```
 
+### Spend caps
+
+A spend cap limits how many dollars of API usage a service or one agent can
+run in a local day. It is opt-in: a service without `daily_spend_cap_usd`
+behaves exactly as before. Prices live in `config.json`, which you edit by
+hand; keybroker ships no price table and never updates one, so a stale
+price is never a keybroker bug. Money is decimal strings in the file and
+exact integer micro-dollars (1 USD = 1,000,000) inside the broker.
+
+```json
+{
+  "services": {
+    "openai": {
+      "cost_format": "openai",
+      "daily_spend_cap_usd": "5.00",
+      "prices": {
+        "gpt-4o": { "input_per_mtok": "2.50", "output_per_mtok": "10.00" },
+        "*": { "input_per_mtok": "0", "output_per_mtok": "0" }
+      }
+    }
+  }
+}
+```
+
+The example values are fake; use your provider's real prices. `cost_format`
+is `"openai"` for OpenAI and OpenAI-compatible servers (set by the openai
+preset) or `"anthropic"` for the Anthropic Messages API (set by the
+anthropic preset). The `"*"` price applies to every model not listed, which
+is how a local model priced at `"0"` works. A price key must match the
+`"model"` field of the request body exactly. A request whose model has no
+price is refused with 403 before it reaches the provider; so is any endpoint
+keybroker cannot price (OpenAI: `POST /v1/chat/completions`,
+`/v1/completions`, `/v1/embeddings`; Anthropic: `POST /v1/messages`). GET
+requests like `/v1/models` are allowed and cost nothing. OpenAI streaming
+requests must set `"stream_options": {"include_usage": true}` or they are
+refused with 400: without it the response carries no token counts.
+
+Agents can carry their own cap with `daily_spend_cap_usd` on their token
+entry. A request needs room under the service cap AND its agent's cap.
+
+`keybroker list` shows today's spend next to the caps:
+
+```
+openai
+  upstream: https://api.openai.com (key pinned to this host)
+  usage:    12 today, 1000/day
+  spend:    spent $0.42 of $5.00 today
+  ...
+  tokens:
+    pi      4 today, 200/day, spent $0.17 of $1.00 today
+```
+
+`verify-audit --show` prints a `COST` column with the price of each
+spend-capped request. A response whose usage keybroker cannot read (an
+oversized body, a stream cut off, a missing usage field) fails closed: the
+service's spend counts as full until local midnight, every later request
+gets 429, one stderr line names the service, and the audit entry says
+`"reason": "cost unknown"`.
+
 ### Panic button (lock and unlock)
 
 When something feels wrong, cut every request off in one command:
@@ -289,24 +348,26 @@ The `status` field means a different thing depending on the decision:
   contacted, and `reason` names the decoy label. In `verify-audit --show`
   the status prints under `BROKER` and `UPSTREAM` is `-`.
 
-`verify-audit --show` prints the verified entries with `AGENT`, `BROKER`
-and `UPSTREAM` columns so the two kinds of status never sit in one column.
-The `AGENT` column names the per-agent token a request used (`default` for
-the original token); entries written before a token matched (including a
-decoy sent on its own) and logs written before per-agent tokens existed
-show `-`. A decoy sent together with a valid token names that token's
-agent. Each audit entry also carries an `agent` field with the same value.
-Times print in your configured `timezone` (or the computer's zone).
+`verify-audit --show` prints the verified entries with `AGENT`, `BROKER`,
+`UPSTREAM` and `COST` columns so the two kinds of status never sit in one
+column. The `AGENT` column names the per-agent token a request used
+(`default` for the original token); entries written before a token matched
+(including a decoy sent on its own) and logs written before per-agent tokens
+existed show `-`. A decoy sent together with a valid token names that
+token's agent. Each audit entry also carries an `agent` field with the same
+value. The `COST` column shows the price of spend-capped requests in dollars
+with 6 decimals and `-` for everything else. Times print in your configured
+`timezone` (or the computer's zone).
 
 ```
 $ keybroker verify-audit --show
-SEQ  TIME                     SERVICE  AGENT   METHOD  PATH                  DECISION  BROKER  UPSTREAM  REASON
-1    2026-01-02 09:14:03 PST  openai   default GET     /v1/models            allow     -       -         -
-2    2026-01-02 09:14:03 PST  openai   default GET     /v1/models            upstream  -       200       -
-3    2026-01-02 09:15:41 PST  openai   pi      POST    /v1/chat/completions  allow     -       -         -
-4    2026-01-02 09:15:42 PST  openai   pi      POST    /v1/chat/completions  upstream  -       401       -
-5    2026-01-02 09:16:02 PST  github   -       DELETE  /repos/acme/app       deny      403     -         blocked by policy: DELETE /repos/acme/app is not in this service's allow list
-6    2026-01-02 09:17:30 PST  openai   -       GET     /v1/models            decoy     401     -         decoy token used (label "old-env-file"); unknown service or bad token
+SEQ  TIME                     SERVICE  AGENT   METHOD  PATH                  DECISION  BROKER  UPSTREAM  REASON  COST
+1    2026-01-02 09:14:03 PST  openai   default GET     /v1/models            allow     -       -         -       -
+2    2026-01-02 09:14:03 PST  openai   default GET     /v1/models            upstream  -       200       -       -
+3    2026-01-02 09:15:41 PST  openai   pi      POST    /v1/chat/completions  allow     -       -         -       -
+4    2026-01-02 09:15:42 PST  openai   pi      POST    /v1/chat/completions  upstream  -       200       -       $0.002573
+5    2026-01-02 09:16:02 PST  github   -       DELETE  /repos/acme/app       deny      403     -         blocked by policy: DELETE /repos/acme/app is not in this service's allow list  -
+6    2026-01-02 09:17:30 PST  openai   -       GET     /v1/models            decoy     401     -         decoy token used (label "old-env-file"); unknown service or bad token  -
 ```
 
 Rows 1–2 are one allowed request: logged, then answered by the provider with
@@ -408,6 +469,9 @@ broker as a separate OS user. Both are on the roadmap.
 - Prompt injection that tries to read keys from files, env vars or logs
 - Agents or scripts sending keys to the wrong host
 - Agents doing more than they should with a key (writes, deletes, runaway loops)
+- A runaway or hijacked agent burning money: a spend cap limits the dollars
+  one service or agent can spend in a day. It is not a billing record, and
+  requests already in flight can overshoot it (see known limits)
 - Leaked `.env` and config files, and edited audit logs
 - A hijacked agent that must be stopped now: `keybroker lock` refuses every request with 423 until the passphrase holder runs `keybroker unlock`. An agent that deletes the lock file cannot unlock a running broker (the lock is latched in memory) and still needs the passphrase to start the broker
 
@@ -425,7 +489,7 @@ broker as a separate OS user. Both are on the roadmap.
 - **Anything the rules allow.** If your rules allow `POST /v1/`, a hijacked
   agent can make those calls, up to the cap. Keep rules tight.
 - **Caps count requests, not dollars or tokens.** Also set spend limits at the
-  provider.
+  provider. See [Spend caps](#spend-caps) for the dollar caps and their limits.
 - **With `timezone` empty, the broker uses the computer's zone, which the `TZ`
   environment variable can change.** A process started with a different `TZ`
   resets caps at a different midnight. Set `timezone` in config.json to pin the
@@ -478,6 +542,28 @@ broker as a separate OS user. Both are on the roadmap.
   match; delete the file and run `keybroker run` again.
 - **`lock` and `unlock` only affect this broker.** Providers keep serving
   keys used directly against them, bypassing keybroker.
+- **A spend cap is a damage limiter, not a billing record.** Every request
+  already in flight when the cap is reached can finish and push spend past
+  the cap, and it is not only one: concurrent requests each overshoot, so a
+  burst of N requests can overshoot by up to N requests' cost. Cost is only
+  known after the response, so the check cannot see it.
+- **Spend-cap prices are whatever you typed.** keybroker ships no prices and
+  never updates them; a wrong or stale price in `config.json` charges wrong.
+  Check your provider's pricing page when models or prices change.
+- **Cached-token discounts are not applied.** Anthropic cache reads and
+  writes count as full-price input tokens, so spend can read high against
+  your provider bill.
+- **Only the listed endpoints can be priced.** OpenAI: `POST
+  /v1/chat/completions`, `/v1/completions`, `/v1/embeddings`. Anthropic:
+  `POST /v1/messages`. On a spend-capped service any other POST is refused
+  with 403; GET requests are allowed and cost nothing, so a service can
+  still be queried for free.
+- **OpenAI streaming needs `include_usage`.** A spend-capped OpenAI service
+  refuses streams that do not set `"stream_options": {"include_usage":
+  true}`, with 400.
+- **An older keybroker binary refuses a config with spend caps.** The
+  `cost_format`, `prices` and `daily_spend_cap_usd` fields are new; update
+  before setting one, or an old `run` will not start.
 - **Not independently audited.**
 
 ## Roadmap (from the product plan)
