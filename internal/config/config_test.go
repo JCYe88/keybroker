@@ -615,6 +615,12 @@ func TestOpenAICompatiblePreset(t *testing.T) {
 	if p.BaseURLEnv != "" {
 		t.Errorf("BaseURLEnv = %q, want empty", p.BaseURLEnv)
 	}
+	// The suffix must match the allow rules' /v1 prefix: BaseURL builds the
+	// URL `list` and `add` print, and a client pointed at it must land on an
+	// allowed path.
+	if p.BaseURLSuffix != "/v1" {
+		t.Errorf("BaseURLSuffix = %q, want %q", p.BaseURLSuffix, "/v1")
+	}
 	// Exactly four rules, one method each.
 	got := map[string]bool{}
 	for _, r := range p.Allow {
@@ -650,6 +656,24 @@ func TestOpenAICompatiblePreset(t *testing.T) {
 	p.Upstream = "https://llm.example.invalid"
 	if err := p.Validate(); err != nil {
 		t.Errorf("preset with upstream supplied is invalid: %v", err)
+	}
+}
+
+// TestOpenAICompatibleBaseURL proves the printed local URL for a service
+// from the openai-compatible preset ends in /v1, so a client pointed at it
+// appends its paths (like /chat/completions) onto an allowed rule instead
+// of a 403.
+func TestOpenAICompatibleBaseURL(t *testing.T) {
+	p := Presets()["openai-compatible"]
+	p.Name = "litellm"
+	c := New()
+	got := c.BaseURL(&p)
+	wantSuffix := "/s/litellm/v1"
+	if !strings.HasSuffix(got, wantSuffix) {
+		t.Errorf("BaseURL = %q, want it to end in %q", got, wantSuffix)
+	}
+	if !strings.HasPrefix(got, "http://"+DefaultListen) {
+		t.Errorf("BaseURL = %q, want it to start with %q", got, "http://"+DefaultListen)
 	}
 }
 

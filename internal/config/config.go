@@ -194,7 +194,9 @@ func Presets() map[string]Service {
 		// GET /v1/models, the one read endpoint every compatible server has.
 		// EnvVar and BaseURLEnv stay empty so migrate-env can never map a key
 		// from a .env file onto this preset: only the user knows which
-		// self-hosted server a key belongs to.
+		// self-hosted server a key belongs to. BaseURLSuffix is "/v1" because
+		// the allow rules live under /v1/: without the suffix the URL `list`
+		// and `add` print would 403 in an OpenAI-style client.
 		"openai-compatible": {
 			Upstream:   "",
 			AuthHeader: "Authorization",
@@ -209,6 +211,7 @@ func Presets() map[string]Service {
 			CostFormat:      CostFormatOpenAI,
 			EnvVar:          "",
 			BaseURLEnv:      "",
+			BaseURLSuffix:   "/v1",
 			VerifyPath:      "/v1/models",
 		},
 		"openai": {

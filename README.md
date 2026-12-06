@@ -152,7 +152,8 @@ any OpenAI-compatible client can point at keybroker: give it the base URL
 `http://127.0.0.1:8787/s/<service>/v1` and use the `kb_` token that `add`
 printed as its API key. The `/v1` matters: the broker forwards everything
 after `/s/<service>` to your server unchanged, and the preset's rules cover
-only `/v1/...` paths. `keybroker list` prints each service's local URL;
+only `/v1/...` paths. `keybroker list` prints each service's local URL, and
+for services from this preset it ends in `/v1` for exactly that reason;
 `keybroker env` prints export lines for services that define a base-URL
 variable.
 
@@ -161,7 +162,7 @@ the base URL it is given):
 
 ```bash
 export OPENAI_BASE_URL=http://127.0.0.1:8787/s/litellm/v1
-export OPENAI_API_KEY=kb_IbjPedJ_4aeFZzQ4Pc_Dhn2lD6g1mj1WJw1uoUNgXvg  # the token add printed
+export OPENAI_API_KEY=kb_EXAMPLE  # the token add printed
 ```
 
 A coding agent's model config takes the same two values; the field names
