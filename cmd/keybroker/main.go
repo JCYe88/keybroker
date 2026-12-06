@@ -39,6 +39,9 @@ Usage:
   keybroker list                      Show services, rules and today's usage (never secrets)
   keybroker env                       Print base-URL exports for your shell
   keybroker remove <name>             Delete a service and its key
+  keybroker decoy create --label <t>  Plant a decoy token; prints it once, stores only its hash
+  keybroker decoy list                Show decoy labels and creation dates
+  keybroker decoy remove <label>      Delete a decoy
   keybroker run                       Start the local broker (asks for the passphrase)
   keybroker verify-audit [--show]     Check the audit log; --show prints the entries as a table
 
@@ -73,6 +76,8 @@ func main() {
 		err = cmdEnv()
 	case "remove":
 		err = cmdRemove(os.Args[2:])
+	case "decoy":
+		err = cmdDecoy(os.Args[2:])
 	case "run":
 		err = cmdRun()
 	case "verify-audit":
