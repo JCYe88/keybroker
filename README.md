@@ -168,20 +168,6 @@ The `status` field means a different thing depending on the decision:
 `UPSTREAM` columns so the two kinds of status never sit in one column. Times
 print in your configured `timezone` (or the computer's zone).
 
-**When the audit log can't be written** the broker refuses all requests with
-503 (full disk, deleted or unrewritable file). That is deliberate: an unlogged
-decision must never let a real key go upstream. You get one line on the
-broker's stderr, and every request gets a 503 body saying the audit log is
-unavailable, until you restart.
-
-To recover, free disk space or fix the file's permissions, then run
-`keybroker verify-audit`. If it passes, you can keep `audit.log` and just
-restart the broker. Only when verification fails should you set the file aside
-(for example `mv audit.log audit.log.old`) and restart, which starts a fresh
-chain. keybroker never repairs a log on its own; `verify-audit` refuses a log
-whose last line was cut off mid-write, so a power cut during a write leaves a
-file you must set aside by hand.
-
 ```
 $ keybroker verify-audit --show
 SEQ  TIME                     SERVICE  METHOD  PATH                  DECISION  BROKER  UPSTREAM  REASON
@@ -198,6 +184,20 @@ than 60 characters are cut with `…`. Fields that came from the agent's request
 (path, reason) print with terminal control characters escaped and
 backslashes doubled, so a crafted path cannot inject escape sequences into
 your terminal.
+
+**When the audit log can't be written** the broker refuses all requests with
+503 (full disk, deleted or unrewritable file). That is deliberate: an unlogged
+decision must never let a real key go upstream. You get one line on the
+broker's stderr, and every request gets a 503 body saying the audit log is
+unavailable, until you restart.
+
+To recover, free disk space or fix the file's permissions, then run
+`keybroker verify-audit`. If it passes, you can keep `audit.log` and just
+restart the broker. Only when verification fails should you set the file aside
+(for example `mv audit.log audit.log.old`) and restart, which starts a fresh
+chain. keybroker never repairs a log on its own; `verify-audit` refuses a log
+whose last line was cut off mid-write, so a power cut during a write leaves a
+file you must set aside by hand.
 
 ### Daily cap reset time
 
