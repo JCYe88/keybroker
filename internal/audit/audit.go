@@ -42,6 +42,10 @@ type Log struct {
 	key  []byte
 	prev string
 	seq  int64
+	// err holds the first write failure. Once set it is never cleared:
+	// the chain cannot resume safely from a failed append, so the log
+	// stays failed until the process restarts.
+	err error
 }
 
 // Open verifies the existing chain and opens the file for appending.
@@ -62,11 +66,25 @@ func Open(path string, key []byte) (*Log, error) {
 }
 
 // Append writes one entry, filling in Seq, Time, Prev and MAC.
+//
+// Failures are sticky: the first error from signing, marshalling or writing
+// is kept, and every later Append returns an error wrapping it and writes
+// nothing. A failed Append never advances Seq or Prev, so the in-memory
+// chain state still matches the last entry the file holds. The broker reads
+// Err to refuse requests after a failure: an unlogged decision must never
+// let a real key leave the machine (fail closed).
 func (l *Log) Append(e Entry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.seq++
-	e.Seq = l.seq
+	if l.err != nil {
+		return fmt.Errorf("audit log failed earlier: %w", l.err)
+	}
+	fail := func(err error) error {
+		l.err = err
+		return err
+	}
+	seq := l.seq + 1
+	e.Seq = seq
 	e.Time = time.Now().UTC().Format(time.RFC3339Nano)
 	if len(e.Path) > 512 {
 		e.Path = e.Path[:512] + "…"
@@ -75,18 +93,30 @@ func (l *Log) Append(e Entry) error {
 	e.MAC = ""
 	mac, err := sign(l.key, e)
 	if err != nil {
-		return err
+		return fail(fmt.Errorf("sign audit entry: %w", err))
 	}
 	e.MAC = mac
 	line, err := json.Marshal(e)
 	if err != nil {
-		return err
+		return fail(fmt.Errorf("marshal audit entry: %w", err))
 	}
 	if _, err := l.f.Write(append(line, '\n')); err != nil {
-		return err
+		return fail(fmt.Errorf("write audit entry: %w", err))
 	}
+	l.seq = seq
 	l.prev = mac
 	return nil
+}
+
+// Err returns the first failure Append hit, or nil while the log is
+// healthy. The broker calls it before serving a request and refuses with
+// 503 when it is non-nil: without a writable audit log it cannot record
+// decisions, and an unlogged decision must never let a real key go
+// upstream (fail closed).
+func (l *Log) Err() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.err
 }
 
 // Close closes the file.

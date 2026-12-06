@@ -139,20 +139,30 @@ Files live in `~/.keybroker/` (override with `KEYBROKER_HOME`): `config.json`,
 
 ### Reading the audit log
 
-`decision` is keybroker's verdict. The `status` field means a different thing
-depending on it:
+An allowed request writes **two entries**: an `"decision":"allow"` line with
+no `status`, written before keybroker contacts the upstream, then an
+`"decision":"upstream"` line with the upstream's HTTP status after the
+response. An allow line with no matching upstream line means keybroker
+stopped mid-request; a failed upstream call writes an upstream line with
+502. Logs written before this change have a single `"allow"` line carrying
+the status instead; both forms verify and print. Entries from concurrent
+requests can interleave, so an allow line and its upstream line are not always
+next to each other.
 
-* **`"decision":"allow"`**: the request passed the rules, went upstream, and
-  `status` is the upstream's HTTP status, passed through unchanged. A line
-  like `"decision":"allow","status":401` means the provider rejected the
-  request (often a wrong or revoked key). keybroker did not fail open.
+The `status` field means a different thing depending on the decision:
+
+* **`"decision":"allow"`**: the request passed the rules and was logged before
+  forwarding. New logs leave `status` empty here; old logs put the upstream's
+  HTTP status in this line.
+* **`"decision":"upstream"`**: the upstream answered. `status` is its HTTP
+  code, passed through unchanged. A line like `"decision":"upstream",
+  "status":401` means the provider rejected the request (often a wrong or
+  revoked key). `"status":502` with `"reason": "upstream request failed"`
+  means keybroker tried the call and got no answer back. `"reason": "response
+  stream interrupted"` means the response body was cut off before it finished
+  streaming.
 * **`"decision":"deny"`**: `status` is the code keybroker returned itself and
-  the upstream was never contacted. One exception: `"reason":
-  "upstream request failed"` with status 502 means keybroker tried the call
-  and got no answer back.
-* **`"decision":"allow"` with `"reason": "response stream interrupted"`**:
-  the upstream accepted the request and the response body was cut off before
-  it finished streaming.
+  the upstream was never contacted.
 
 `verify-audit --show` prints the verified entries with `BROKER` and
 `UPSTREAM` columns so the two kinds of status never sit in one column. Times
@@ -161,16 +171,33 @@ print in your configured `timezone` (or the computer's zone).
 ```
 $ keybroker verify-audit --show
 SEQ  TIME                     SERVICE  METHOD  PATH                  DECISION  BROKER  UPSTREAM  REASON
-1    2026-01-02 09:14:03 PST  openai   GET     /v1/models            allow     -       200       -
-2    2026-01-02 09:15:41 PST  openai   POST    /v1/chat/completions  allow     -       401       -
-3    2026-01-02 09:16:02 PST  github   DELETE  /repos/acme/app       deny      403     -         blocked by policy: DELETE /repos/acme/app is not in this service's allow list
+1    2026-01-02 09:14:03 PST  openai   GET     /v1/models            allow     -       -         -
+2    2026-01-02 09:14:03 PST  openai   GET     /v1/models            upstream  -       200       -
+3    2026-01-02 09:15:41 PST  openai   POST    /v1/chat/completions  allow     -       -         -
+4    2026-01-02 09:15:42 PST  openai   POST    /v1/chat/completions  upstream  -       401       -
+5    2026-01-02 09:16:02 PST  github   DELETE  /repos/acme/app       deny      403     -         blocked by policy: DELETE /repos/acme/app is not in this service's allow list
 ```
 
-Row 2 is the provider's 401, row 3 is keybroker's own 403. Paths longer than
-60 characters are cut with `…`. Fields that came from the agent's request
+Rows 1–2 are one allowed request: logged, then answered by the provider with
+401 (often a wrong or revoked key). Row 5 is keybroker's own 403. Paths longer
+than 60 characters are cut with `…`. Fields that came from the agent's request
 (path, reason) print with terminal control characters escaped and
 backslashes doubled, so a crafted path cannot inject escape sequences into
 your terminal.
+
+**When the audit log can't be written** the broker refuses all requests with
+503 (full disk, deleted or unrewritable file). That is deliberate: an unlogged
+decision must never let a real key go upstream. You get one line on the
+broker's stderr, and every request gets a 503 body saying the audit log is
+unavailable, until you restart.
+
+To recover, free disk space or fix the file's permissions, then run
+`keybroker verify-audit`. If it passes, you can keep `audit.log` and just
+restart the broker. Only when verification fails should you set the file aside
+(for example `mv audit.log audit.log.old`) and restart, which starts a fresh
+chain. keybroker never repairs a log on its own; `verify-audit` refuses a log
+whose last line was cut off mid-write, so a power cut during a write leaves a
+file you must set aside by hand.
 
 ### Daily cap reset time
 
@@ -251,6 +278,10 @@ broker as a separate OS user. Both are on the roadmap.
 - Leaked `.env` and config files, and edited audit logs
 
 **Not protected yet**
+- **Audit entries are not fsynced**, so a power cut can lose the last
+  entries even though the surviving chain verifies. See [When the audit log
+  can't be written](#when-the-audit-log-cant-be-written) for what happens
+  when a write actually fails.
 - **An attacker with full control of your user account.** They could keylog
   your passphrase, attach a debugger to the broker (`ptrace` is limited by
   default on many Linux distros, and macOS restricts it, but don't rely on

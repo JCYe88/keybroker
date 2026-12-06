@@ -47,13 +47,14 @@ func showAuditLog(w io.Writer, path string, key []byte, loc *time.Location) erro
 }
 
 // auditRow renders one entry as tab-separated table cells. "status" in an
-// audit entry means two different things: for decision "allow" it is the
-// upstream's HTTP status passed through, so it prints under UPSTREAM and
-// BROKER is "-". Every other decision value ("deny" today, "decoy" once
-// KB-007 lands) is keybroker's own verdict, answered without contacting the
-// upstream, so the status prints under BROKER and UPSTREAM is "-". Only
-// "allow" contacts the upstream; that is the whole rule. A status of 0
-// means no status was recorded and prints "-" in whichever column applies.
+// audit entry means two different things: for decisions "allow" (an old log
+// written before KB-006, where the status was the upstream's answer) and
+// "upstream" (KB-006 onward, the upstream's answer after an allow) it prints
+// under UPSTREAM and BROKER is "-". Every other decision value ("deny" today,
+// "decoy" once KB-007 lands) is keybroker's own verdict, answered without
+// contacting the upstream, so the status prints under BROKER and UPSTREAM is
+// "-". A status of 0 means no status was recorded and prints "-" in
+// whichever column applies.
 func auditRow(e audit.Entry, loc *time.Location) string {
 	cells := []string{
 		strconv.FormatInt(e.Seq, 10),
@@ -66,7 +67,7 @@ func auditRow(e audit.Entry, loc *time.Location) string {
 		"-",
 		"-",
 	}
-	if e.Decision == "allow" {
+	if e.Decision == "allow" || e.Decision == "upstream" {
 		cells[7] = statusCell(e.Status)
 	} else {
 		cells[6] = statusCell(e.Status)

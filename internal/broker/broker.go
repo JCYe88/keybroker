@@ -7,10 +7,13 @@ package broker
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"keybroker/internal/audit"
@@ -18,6 +21,11 @@ import (
 )
 
 const maxRequestBody = 32 << 20 // 32 MiB
+
+// auditUnavailable is the only audit failure text a client ever sees. The
+// OS error text (for example "no space left on device") stays on stderr;
+// putting it in an HTTP response would echo host state back to the agent.
+const auditUnavailable = "audit log unavailable; keybroker is refusing requests until it is restarted"
 
 // Headers never forwarded upstream. Auth-like headers are stripped so the
 // phantom token never leaves the machine.
@@ -42,6 +50,9 @@ type Broker struct {
 	transport http.RoundTripper
 	allowHost map[string]bool
 	now       func() time.Time
+
+	stderr   io.Writer // where the one-time audit failure line goes; defaults to os.Stderr
+	failOnce sync.Once // prints the audit failure line only on the first failure
 }
 
 // New builds a broker. transport may be nil to use a hardened default.
@@ -49,7 +60,7 @@ func New(cfg *config.Config, secrets map[string]string, log *audit.Log, usage *U
 	if transport == nil {
 		transport = DefaultTransport()
 	}
-	_, port, _ := net.SplitHostPort(cfg.Listen)
+	_, port, _ := net.SplitHostPort(cfg.Listen) // cfg.Listen passed config.Validate, which requires host:port
 	return &Broker{
 		cfg:       cfg,
 		secrets:   secrets,
@@ -60,6 +71,7 @@ func New(cfg *config.Config, secrets map[string]string, log *audit.Log, usage *U
 		// rebinding, where a malicious web page points its own domain at 127.0.0.1.
 		allowHost: map[string]bool{cfg.Listen: true, "localhost:" + port: true},
 		now:       time.Now,
+		stderr:    os.Stderr,
 	}
 }
 
@@ -74,11 +86,26 @@ func DefaultTransport() *http.Transport {
 }
 
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Fail closed before anything else: with no usable audit log the broker
+	// cannot record this decision, and a decision it cannot record must
+	// never let a real key leave the machine. This defends against a full
+	// disk, a deleted or unrewritable log file, or any write failure: the
+	// broker keeps serving only while every decision is logged.
+	if b.audit == nil || b.audit.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, auditUnavailable)
+		return
+	}
+
 	entry := audit.Entry{Method: r.Method}
 
+	// A denied request answers its original deny status even when the deny
+	// entry fails to write (the entry failure trips the stop for later
+	// requests); the 503 applies to requests that would be allowed and forwarded.
 	deny := func(status int, reason string) {
 		entry.Decision, entry.Reason, entry.Status = "deny", reason, status
-		b.log(entry)
+		if err := b.log(entry); err != nil {
+			b.noteAuditFailure(err)
+		}
 		writeError(w, status, reason)
 	}
 
@@ -152,9 +179,28 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.Header.Del(svc.AuthHeader)
 	out.Header.Set(svc.AuthHeader, strings.Replace(svc.AuthFormat, "{secret}", secret, 1))
 
+	// Log the allow decision BEFORE contacting the upstream: a request whose
+	// entry cannot be written must never send the real key, or a full disk
+	// would let unlimited unlogged calls through. This sits after the request
+	// is built so a request that fails to build logs only a deny.
+	entry.Decision = "allow"
+	if err := b.log(entry); err != nil {
+		b.noteAuditFailure(err)
+		writeError(w, http.StatusServiceUnavailable, auditUnavailable)
+		return
+	}
+
 	resp, err := b.transport.RoundTrip(out)
 	if err != nil {
-		deny(http.StatusBadGateway, "upstream request failed")
+		// The upstream call failed (DNS, dial, TLS or no response): record it
+		// as an upstream entry, not a deny, so the log matches what happened.
+		upstream := entry
+		upstream.Decision = "upstream"
+		upstream.Status, upstream.Reason = http.StatusBadGateway, "upstream request failed"
+		if lerr := b.log(upstream); lerr != nil {
+			b.noteAuditFailure(lerr)
+		}
+		writeError(w, http.StatusBadGateway, "upstream request failed")
 		return
 	}
 	defer resp.Body.Close()
@@ -178,19 +224,43 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	red := newRedactor(w, secret, flush)
 	_, copyErr := io.Copy(red, resp.Body)
-	_ = red.Close()
+	if cerr := red.Close(); cerr != nil && copyErr == nil {
+		copyErr = cerr
+	}
 
-	entry.Decision, entry.Status = "allow", resp.StatusCode
+	entry.Decision = "upstream"
+	entry.Status = resp.StatusCode
 	if copyErr != nil {
 		entry.Reason = "response stream interrupted"
 	}
-	b.log(entry)
+	// Post-response write: a failure here cannot change what the client
+	// already received, it only trips the stop for later requests.
+	if lerr := b.log(entry); lerr != nil {
+		b.noteAuditFailure(lerr)
+	}
 }
 
-func (b *Broker) log(e audit.Entry) {
-	if b.audit != nil {
-		_ = b.audit.Append(e)
+// log appends one entry to the audit log and returns the write error, or
+// nil. ServeHTTP refuses every request before this point when the audit log
+// is nil or has failed, so a nil log here is unreachable; the error keeps
+// that call fail closed instead of panicking.
+func (b *Broker) log(e audit.Entry) error {
+	if b.audit == nil {
+		return fmt.Errorf("audit log unavailable: no audit log configured")
 	}
+	if err := b.audit.Append(e); err != nil {
+		return fmt.Errorf("audit log unavailable: %w", err)
+	}
+	return nil
+}
+
+// noteAuditFailure prints one line to stderr on the first audit write
+// failure and nothing on later ones: every refused request printing its own
+// line would flood the terminal the agent's user watches.
+func (b *Broker) noteAuditFailure(err error) {
+	b.failOnce.Do(func() {
+		fmt.Fprintf(b.stderr, "keybroker: audit log failed: %v. All requests are refused now. Free disk space or fix permissions on the file, then restart keybroker.\n", err)
+	})
 }
 
 // splitPath extracts the service name and the upstream path, rejecting
@@ -254,7 +324,7 @@ func allowed(svc *config.Service, method, path string) bool {
 func writeError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{ // client gone after the status line; nothing left to report it to
 		"error": map[string]string{"type": "keybroker", "message": msg},
 	})
 }
