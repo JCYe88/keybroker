@@ -308,26 +308,33 @@ func cmdMigrateEnv(args []string) error {
 		return err
 	}
 	lines := envfile.Parse(string(raw))
-	type found struct{ key, preset, value string }
-	var todo []found
-	for _, l := range lines {
-		if l.Key == "" || l.Value == "" || broker.IsPhantom(l.Value) {
-			continue
-		}
-		if preset, ok := config.PresetForEnvVar(l.Key); ok {
-			todo = append(todo, found{l.Key, preset, l.Value})
-		}
-	}
-	if len(todo) == 0 {
+	plan := planMigrate(file, lines)
+	if len(plan.Moves) == 0 && len(plan.Skips) == 0 {
 		fmt.Println("No known keys found (looked for OPENAI_API_KEY, ANTHROPIC_API_KEY, GITHUB_TOKEN). Nothing changed.")
 		return nil
 	}
 	fmt.Println("Keys that will move into the vault:")
-	for _, t := range todo {
-		fmt.Printf("  %s -> service %q\n", t.key, t.preset)
+	if len(plan.Moves) == 0 {
+		fmt.Println("  none")
+	}
+	for _, m := range plan.Moves {
+		fmt.Printf("  %s -> service %q\n", m.Key, m.Preset)
+		if m.RewritesBaseURL {
+			fmt.Printf("    %s -> rewritten to the broker URL\n", config.Presets()[m.Preset].BaseURLEnv)
+		}
+	}
+	if len(plan.Skips) > 0 {
+		fmt.Println("Keys that will be skipped:")
+		for _, s := range plan.Skips {
+			fmt.Printf("  skipped %s: %s\n", s.Key, s.Reason)
+		}
 	}
 	if !*yes {
 		fmt.Println("\nDry run only. Re-run with --yes to rewrite the file.")
+		return nil
+	}
+	if len(plan.Moves) == 0 {
+		fmt.Println("Nothing moved. The file is unchanged.")
 		return nil
 	}
 	p, err := getPaths()
@@ -339,25 +346,31 @@ func cmdMigrateEnv(args []string) error {
 		return err
 	}
 	defer v.Close()
-	for _, t := range todo {
-		if _, exists := cfg.Services[t.preset]; exists {
-			fmt.Printf("  skipped %s: service %q already exists (remove it first to replace)\n", t.key, t.preset)
+	tokens := map[string]string{}
+	brokerURLs := map[string]string{}
+	for _, m := range plan.Moves {
+		if _, exists := cfg.Services[m.Preset]; exists {
+			fmt.Printf("  skipped %s: service %q already exists (remove it first to replace)\n", m.Key, m.Preset)
 			continue
 		}
-		svc := config.Presets()[t.preset]
-		svc.Name = t.preset
-		token, err := storeService(cfg, v, svc, t.value, p)
+		svc := config.Presets()[m.Preset]
+		svc.Name = m.Preset
+		token, err := storeService(cfg, v, svc, m.Value, p)
 		if err != nil {
-			return fmt.Errorf("%s: %w", t.key, err)
+			return fmt.Errorf("%s: %w", m.Key, err)
 		}
-		// Only after the vault and config are saved do we touch the .env file.
-		lines = envfile.Set(lines, t.key, token)
-		s := cfg.Services[t.preset]
-		if s.BaseURLEnv != "" && !envfile.Has(lines, s.BaseURLEnv) {
-			lines = envfile.Set(lines, s.BaseURLEnv, cfg.BaseURL(s))
+		tokens[m.Preset] = token
+		s := cfg.Services[m.Preset]
+		if s.BaseURLEnv != "" {
+			brokerURLs[m.Preset] = cfg.BaseURL(s)
 		}
-		fmt.Printf("  moved %s\n", t.key)
+		fmt.Printf("  moved %s\n", m.Key)
 	}
+	if len(tokens) == 0 {
+		fmt.Println("Nothing moved. The file is unchanged.")
+		return nil
+	}
+	lines = applyMigratePlan(lines, plan.Moves, tokens, brokerURLs)
 	if err := fsutil.WriteFileAtomic(file, []byte(envfile.Render(lines))); err != nil {
 		return err
 	}
