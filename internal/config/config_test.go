@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func validService() *Service {
@@ -227,5 +228,100 @@ func TestSavedConfigHasNoVerifyPath(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "verify_path") {
 		t.Errorf("config.json contains a verify_path key:\n%s", raw)
+	}
+}
+
+// TestConfigTimezoneValidation proves an unknown, path-like or control-
+// carrying timezone refuses to load, and that a bad value stops the broker
+// from starting with an unexpected reset time.
+func TestConfigTimezoneValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		tz   string
+		ok   bool
+	}{
+		{name: "empty means computer's zone", tz: "", ok: true},
+		{name: "IANA name", tz: "America/Los_Angeles", ok: true},
+		{name: "UTC", tz: "UTC", ok: true},
+		{name: "unknown zone", tz: "Mars/Olympus"},
+		{name: "Local", tz: "Local"},
+		{name: "parent segment", tz: "../../etc/passwd"},
+		{name: "absolute path", tz: "/etc/localtime"},
+		{name: "trailing newline", tz: "America/Los_Angeles\n"},
+		{name: "escape byte", tz: "America/Los_Angeles\x1b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New()
+			c.Timezone = tc.tz
+			err := c.Validate()
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("expected acceptance, got error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected rejection, got nil")
+			}
+			if !strings.Contains(err.Error(), "timezone") {
+				t.Errorf("error does not mention timezone: %q", err)
+			}
+		})
+	}
+	// "Local" gets its own actionable message.
+	c := New()
+	c.Timezone = "Local"
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "remove the timezone field") {
+		t.Fatalf("error for Local should say to remove the field, got: %v", err)
+	}
+}
+
+// TestLocation proves Location returns time.Local for an empty field and the
+// named zone otherwise.
+func TestLocation(t *testing.T) {
+	c := New()
+	loc, err := c.Location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc != time.Local {
+		t.Errorf("empty timezone: Location = %v, want time.Local", loc)
+	}
+	c.Timezone = "America/Los_Angeles"
+	loc, err = c.Location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc.String() != "America/Los_Angeles" {
+		t.Errorf("named zone: Location = %v, want America/Los_Angeles", loc)
+	}
+}
+
+// TestSavedConfigWithoutTimezoneHasNoKey proves a config without a timezone
+// survives Save then Load, and the saved file has no "timezone" key, so the
+// on-disk format stays a contract for old builds.
+func TestSavedConfigWithoutTimezoneHasNoKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := New()
+	s := *validService()
+	c.Services[s.Name] = &s
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "\"timezone\"") {
+		t.Errorf("config.json contains a timezone key:\n%s", raw)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Timezone != "" {
+		t.Errorf("reloaded Timezone = %q, want empty", loaded.Timezone)
 	}
 }

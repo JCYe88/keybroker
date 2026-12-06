@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"keybroker/internal/fsutil"
 )
@@ -47,6 +48,10 @@ type Config struct {
 	Version  int                 `json:"version"`
 	Listen   string              `json:"listen"`
 	Services map[string]*Service `json:"services"`
+	// Timezone is the IANA time zone name (for example "America/Los_Angeles")
+	// that decides when daily request caps reset. Empty means the computer's
+	// local zone. See Validate and Location.
+	Timezone string `json:"timezone,omitempty"`
 }
 
 // DefaultListen is loopback-only on purpose.
@@ -233,6 +238,61 @@ func (c *Config) Save(path string) error {
 	return fsutil.WriteFileAtomic(path, append(raw, '\n'))
 }
 
+// checkTimezone validates the optional timezone field. It refuses "Local",
+// path-like values and anything time.LoadLocation cannot load as an IANA
+// name, so the broker refuses to start on a bad value instead of running with
+// an unexpected reset time. The path-like check runs before LoadLocation,
+// which would read absolute paths as zoneinfo files: an attacker who can edit
+// config.json must not be able to make keybroker open files outside the time
+// zone database. "Local" is refused because its meaning depends on TZ and
+// other environment state; removing the field selects the computer's zone.
+func checkTimezone(tz string) error {
+	if tz == "" {
+		return nil
+	}
+	if tz == "Local" {
+		return errors.New(`timezone "Local" is not a time zone name; remove the timezone field to use this computer's time zone`)
+	}
+	for i := 0; i < len(tz); i++ {
+		if !tzByteOK(tz[i]) {
+			return fmt.Errorf("timezone %q is not a known IANA time zone name such as \"America/Los_Angeles\"; fix it or remove the field to use this computer's time zone", tz)
+		}
+	}
+	if strings.HasPrefix(tz, ".") {
+		return fmt.Errorf("timezone %q is not a known IANA time zone name such as \"America/Los_Angeles\"; fix it or remove the field to use this computer's time zone", tz)
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return fmt.Errorf("timezone %q is not a known IANA time zone name such as \"America/Los_Angeles\"; fix it or remove the field to use this computer's time zone", tz)
+	}
+	return nil
+}
+
+// tzByteOK reports whether c can appear in an IANA time zone name.
+func tzByteOK(c byte) bool {
+	switch {
+	case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		return true
+	case c == '/' || c == '_' || c == '+' || c == '-' || c == '.' || c == ':':
+		return true
+	}
+	return false
+}
+
+// Location returns the time zone daily caps reset in: time.Local when the
+// Timezone field is empty, otherwise the named zone. Callers must have run
+// Validate first (Load and Save do); Validate guarantees a non-empty Timezone
+// loads, so the only error path is an unvalidated Config built in code.
+func (c *Config) Location() (*time.Location, error) {
+	if c.Timezone == "" {
+		return time.Local, nil
+	}
+	loc, err := time.LoadLocation(c.Timezone)
+	if err != nil {
+		return nil, fmt.Errorf("timezone %q: %w", c.Timezone, err)
+	}
+	return loc, nil
+}
+
 // Validate enforces the safety rules. The broker refuses to start on any failure.
 func (c *Config) Validate() error {
 	if c.Version != 1 {
@@ -259,6 +319,9 @@ func (c *Config) Validate() error {
 		if err := s.Validate(); err != nil {
 			return fmt.Errorf("service %q: %w", name, err)
 		}
+	}
+	if err := checkTimezone(c.Timezone); err != nil {
+		return err
 	}
 	return nil
 }
