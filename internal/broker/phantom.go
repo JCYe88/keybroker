@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"strings"
+
+	"keybroker/internal/config"
 )
 
 // PhantomPrefix marks placeholder tokens so they are easy to recognise in .env files.
@@ -38,4 +40,26 @@ func phantomMatches(presented, wantHash string) bool {
 	}
 	got := HashPhantom(presented)
 	return subtle.ConstantTimeCompare([]byte(got), []byte(wantHash)) == 1
+}
+
+// MatchDecoy reports which decoy's hash equals the hash of presented, or
+// nil when presented is not a decoy. An empty presented never matches: a
+// request without a token must never be flagged as a decoy hit.
+//
+// The hash is computed once and compared against EVERY stored decoy hash
+// with subtle.ConstantTimeCompare, without returning early on a match, so
+// comparing tokens cannot leak through response timing which decoy in the
+// list matched.
+func MatchDecoy(presented string, decoys []config.Decoy) *config.Decoy {
+	if presented == "" {
+		return nil
+	}
+	got := HashPhantom(presented)
+	var match *config.Decoy
+	for i := range decoys {
+		if subtle.ConstantTimeCompare([]byte(got), []byte(decoys[i].PhantomSHA256)) == 1 {
+			match = &decoys[i]
+		}
+	}
+	return match
 }

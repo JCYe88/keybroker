@@ -86,12 +86,25 @@ func DefaultTransport() *http.Transport {
 }
 
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Scan for decoy tokens before anything else, so a decoy request is
+	// always marked even when a later check refuses the request first (a
+	// bad Host header, a failed audit log). Threat: a decoy planted where
+	// an attacker looks must be recognized no matter which check fires
+	// first, so every use reaches the alert and the audit entry.
+	decoyHit := b.scanDecoy(r)
+
 	// Fail closed before anything else: with no usable audit log the broker
 	// cannot record this decision, and a decision it cannot record must
 	// never let a real key leave the machine. This defends against a full
 	// disk, a deleted or unrewritable log file, or any write failure: the
 	// broker keeps serving only while every decision is logged.
 	if b.audit == nil || b.audit.Err() != nil {
+		if decoyHit != nil {
+			// The alert is the point of a decoy: the user must learn the
+			// planted token was read even while the log is broken and the
+			// entry below cannot be written.
+			b.alertDecoy(r.Method, decoyHit.Label, serviceFromPath(r))
+		}
 		writeError(w, http.StatusServiceUnavailable, auditUnavailable)
 		return
 	}
@@ -102,6 +115,18 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// entry fails to write (the entry failure trips the stop for later
 	// requests); the 503 applies to requests that would be allowed and forwarded.
 	deny := func(status int, reason string) {
+		if decoyHit != nil {
+			// A decoy request gets exactly what a wrong token gets (same
+			// status and message), so the caller learns nothing new; the
+			// decoy decision and the alert go to the log and stderr only.
+			entry.Decision, entry.Reason, entry.Status = "decoy", fmt.Sprintf("decoy token used (label %q); %s", decoyHit.Label, reason), status
+			if err := b.log(entry); err != nil {
+				b.noteAuditFailure(err)
+			}
+			b.alertDecoy(r.Method, decoyHit.Label, serviceFromPath(r))
+			writeError(w, status, reason)
+			return
+		}
 		entry.Decision, entry.Reason, entry.Status = "deny", reason, status
 		if err := b.log(entry); err != nil {
 			b.noteAuditFailure(err)
@@ -178,6 +203,15 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Header.Del(svc.AuthHeader)
 	out.Header.Set(svc.AuthHeader, strings.Replace(svc.AuthFormat, "{secret}", secret, 1))
+
+	// Defense in depth: no decoy request may ever reach the transport. In
+	// practice a decoy already fails the phantom-token check above, because
+	// its hash is not the service's; this catches any future path that would
+	// allow a request while a decoy was presented.
+	if decoyHit != nil {
+		deny(http.StatusUnauthorized, "unknown service or bad token")
+		return
+	}
 
 	// Log the allow decision BEFORE contacting the upstream: a request whose
 	// entry cannot be written must never send the real key, or a full disk
@@ -263,6 +297,17 @@ func (b *Broker) noteAuditFailure(err error) {
 	})
 }
 
+// alertDecoy prints one line to stderr on every decoy request. Threat: the
+// user planted a token to find out whether something reads the place it is
+// hidden; the alert is the detection signal, so it must print on every use
+// and never stay silent. label, method and service come from the decoy
+// record and the request path; %q escapes every control byte (a crafted
+// path such as one carrying %1B), so no escape sequence reaches the
+// terminal.
+func (b *Broker) alertDecoy(method, label, service string) {
+	fmt.Fprintf(b.stderr, "keybroker ALERT: decoy token %q was used (%s service %q). Something read the place you planted it. Check what can read it, then run keybroker verify-audit --show.\n", label, method, service)
+}
+
 // splitPath extracts the service name and the upstream path, rejecting
 // anything that could confuse prefix matching.
 func splitPath(r *http.Request) (name, rest string, ok bool) {
@@ -291,20 +336,72 @@ func splitPath(r *http.Request) (name, rest string, ok bool) {
 	return name, rest, true
 }
 
+// serviceFromPath pulls the service name out of the request path for the
+// decoy alert, without the strict checks splitPath runs: the alert must
+// name the service even on a path the router would refuse. It returns ""
+// when the path does not start with "/s/<name>". The result goes through
+// %q before printing, so a crafted name cannot inject terminal escapes.
+func serviceFromPath(r *http.Request) string {
+	p := r.URL.Path
+	if !strings.HasPrefix(p, "/s/") {
+		return ""
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(p, "/s/"), "/")
+	return name
+}
+
 func presentedToken(r *http.Request, svc *config.Service) string {
 	for _, h := range []string{svc.AuthHeader, "Authorization", "X-Api-Key"} {
-		v := strings.TrimSpace(r.Header.Get(h))
+		v := trimBearer(strings.TrimSpace(r.Header.Get(h)))
 		if v == "" {
 			continue
-		}
-		if len(v) > 7 && strings.EqualFold(v[:7], "bearer ") {
-			v = strings.TrimSpace(v[7:])
 		}
 		if IsPhantom(v) {
 			return v
 		}
 	}
 	return ""
+}
+
+// trimBearer removes one leading "Bearer " prefix (any case) and surrounding
+// spaces, so the token scan sees the same value the token check sees.
+func trimBearer(v string) string {
+	if len(v) > 7 && strings.EqualFold(v[:7], "bearer ") {
+		v = strings.TrimSpace(v[7:])
+	}
+	return v
+}
+
+// scanDecoy returns the decoy whose hash equals the hash of a token
+// presented in Authorization, X-Api-Key or any configured service's
+// auth_header, or nil when no presented token is a decoy.
+//
+// It scans every one of those headers even after a match: a decoy in ANY
+// of them marks the whole request, so a caller cannot hide the decoy next
+// to a valid phantom token. Threat: an attacker or a hijacked agent that
+// sends a planted token must trip the tripwire whichever header it lands
+// in.
+func (b *Broker) scanDecoy(r *http.Request) *config.Decoy {
+	if len(b.cfg.Decoys) == 0 {
+		return nil
+	}
+	headers := []string{"Authorization", "X-Api-Key"}
+	for _, s := range b.cfg.Services {
+		if s != nil {
+			headers = append(headers, s.AuthHeader)
+		}
+	}
+	var match *config.Decoy
+	for _, h := range headers {
+		v := trimBearer(strings.TrimSpace(r.Header.Get(h)))
+		if v == "" {
+			continue
+		}
+		if m := MatchDecoy(v, b.cfg.Decoys); m != nil {
+			match = m // keep scanning: the last match wins, so header order cannot hide a decoy
+		}
+	}
+	return match
 }
 
 func allowed(svc *config.Service, method, path string) bool {
