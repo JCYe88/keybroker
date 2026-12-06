@@ -810,9 +810,10 @@ func TestDecoyAlertEveryHit(t *testing.T) {
 			t.Fatalf("request %d: want 401, got %d", i, rec.Code)
 		}
 	}
-	// A path whose service segment decodes to a control byte (percent-1B
-	// in the wire path). splitPath refuses it, but the alert still prints
-	// and the service name inside must come out escaped.
+	// A path whose service segment decodes to a control byte (percent-1B on
+	// the wire). splitPath accepts it: the segment is non-empty and holds no
+	// dot segments, so the request dies as an unknown service. The alert
+	// still prints, and the service name inside must come out escaped.
 	raw := httptest.NewRequest("GET", "/s/oi%1B/v1/models", nil)
 	raw.Host = config.DefaultListen
 	raw.Header.Set("Authorization", "Bearer "+decoy)

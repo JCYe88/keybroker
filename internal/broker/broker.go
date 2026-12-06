@@ -302,11 +302,11 @@ func (b *Broker) noteAuditFailure(err error) {
 // user planted a token to find out whether something reads the place it is
 // hidden; the alert is the detection signal, so it must print on every use
 // and never stay silent. label, method and service come from the decoy
-// record and the request path; %q escapes every control byte (a crafted
-// path such as one carrying %1B), so no escape sequence reaches the
-// terminal.
+// record and the request path; %q on every one of them escapes control
+// bytes (a crafted path such as one carrying %1B), so no escape sequence
+// reaches the terminal.
 func (b *Broker) alertDecoy(method, label, service string) {
-	fmt.Fprintf(b.stderr, "keybroker ALERT: decoy token %q was used (%s service %q). Something read the place you planted it. Check what can read it, then run keybroker verify-audit --show.\n", label, method, service)
+	fmt.Fprintf(b.stderr, "keybroker ALERT: decoy token %q was used (%q service %q). Something read the place you planted it. Check what can read it, then run keybroker verify-audit --show.\n", label, method, service)
 }
 
 // splitPath extracts the service name and the upstream path, rejecting
