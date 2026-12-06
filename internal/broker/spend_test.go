@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -590,5 +591,196 @@ func TestUpstreamEntryCarriesCostForSpendCappedRequest(t *testing.T) {
 	}
 	if entries[1].Decision != "upstream" || entries[1].CostMicroUSD != 1_000_000 {
 		t.Errorf("upstream entry = %+v, want cost 1000000", entries[1])
+	}
+}
+
+// writeByteByByte writes s one byte at a time, flushing after each, so the
+// broker's usage accumulator sees every byte boundary a hostile or lazy
+// upstream could produce.
+func writeByteByByte(w http.ResponseWriter, s string) {
+	f := w.(http.Flusher)
+	for i := 0; i < len(s); i++ {
+		w.Write([]byte(s[i : i+1]))
+		f.Flush()
+	}
+}
+
+// openAIStreamSSE is the whole-event stream used by the split-write tests:
+// one delta chunk, one null-usage chunk, the final usage chunk, [DONE].
+const openAIStreamSSE = "data: {\"choices\":[{\"delta\":{}}]}\n\n" +
+	"data: {\"choices\":[],\"usage\":null}\n\n" +
+	"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":500,\"completion_tokens\":25}}\n\n" +
+	"data: [DONE]\n\n"
+
+// TestOpenAIStreamBytePerWriteChargesExactly proves the usage accumulator
+// reassembles lines split at arbitrary Write boundaries: the stream is
+// written to the client one byte per flush, and the charge matches the
+// whole-event version (500*2.50 + 25*10.00 per MTok = 1500 micro-dollars).
+func TestOpenAIStreamBytePerWriteChargesExactly(t *testing.T) {
+	h := newHarness(t, spendMutate, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeByteByByte(w, openAIStreamSSE)
+	})
+	rec := h.doBody("/s/openai/v1/chat/completions",
+		`{"model":"gpt-4o","stream":true,"stream_options":{"include_usage":true}}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+	if got := rec.Body.String(); got != openAIStreamSSE {
+		t.Errorf("client received %q, want the stream bytes unchanged", got)
+	}
+	if got := h.b.usage.SpendToday("openai", time.Now()); got != 1500 {
+		t.Errorf("spend = %d micro-dollars, want 1500", got)
+	}
+}
+
+// TestAnthropicStreamBytePerWriteChargesExactly: the same byte-by-byte
+// write against the Anthropic stream shape; input from message_start
+// (100+40+10=150 at 3.00 = 450) plus the last message_delta output (12 at
+// 15.00 = 180) = 630 micro-dollars.
+func TestAnthropicStreamBytePerWriteChargesExactly(t *testing.T) {
+	sse := "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":40,\"cache_read_input_tokens\":10,\"output_tokens\":1}}}\n\n" +
+		"event: message_delta\n" +
+		"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":12}}\n\n" +
+		"data: [DONE]\n\n"
+	h := newHarness(t, anthropicMutate, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeByteByByte(w, sse)
+	})
+	rec := h.doBody("/s/anthropic/v1/messages", `{"model":"claude-EXAMPLE","stream":true}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+	if got := h.b.usage.SpendToday("anthropic", time.Now()); got != 630 {
+		t.Errorf("spend = %d micro-dollars, want 630", got)
+	}
+}
+
+// TestOpenAIStreamFinalLineSplitAcrossWrites: the final usage line arrives
+// split in the middle of its JSON, across two Writes. The accumulator must
+// hold the partial line, complete it with the next Write, and charge the
+// cost; the service must not be blocked.
+func TestOpenAIStreamFinalLineSplitAcrossWrites(t *testing.T) {
+	split := "data: {\"choices\":[{\"delta\":{}}]}\n\n" +
+		"data: {\"choices\":[],\"us" + // partial line, mid-JSON
+		"age\":{\"prompt_tokens\":500,\"completion_tokens\":25}}\n\n" +
+		"data: [DONE]\n\n"
+	h := newHarness(t, spendMutate, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		f := w.(http.Flusher)
+		fmt.Fprint(w, split)
+		f.Flush()
+	})
+	rec := h.doBody("/s/openai/v1/chat/completions",
+		`{"model":"gpt-4o","stream":true,"stream_options":{"include_usage":true}}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+	if got := h.b.usage.SpendToday("openai", time.Now()); got != 1500 {
+		t.Errorf("spend = %d micro-dollars, want 1500", got)
+	}
+	if h.b.usage.SpendBlockedToday("openai", time.Now()) {
+		t.Error("service blocked after a split-line stream; want charged and unblocked")
+	}
+}
+
+// TestOpenAIStreamOversizedLineInSmallWrites: one data line over the 1 MiB
+// cap, delivered in several small Writes with no newline between them. The
+// pending buffer must count the partial line toward the cap: usage stays
+// unknown and the service is blocked.
+func TestOpenAIStreamOversizedLineInSmallWrites(t *testing.T) {
+	h := newHarness(t, spendMutate, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		f := w.(http.Flusher)
+		chunk := "x"
+		for i := 0; i < (maxSSELine+4096)/len(chunk); i++ {
+			fmt.Fprint(w, chunk)
+			if i%64 == 0 {
+				f.Flush()
+			}
+		}
+		f.Flush()
+	})
+	rec := h.doBody("/s/openai/v1/chat/completions",
+		`{"model":"gpt-4o","stream":true,"stream_options":{"include_usage":true}}`)
+	if rec.Code != 200 {
+		t.Fatalf("first request: status %d body %s, want 200 delivered", rec.Code, rec.Body)
+	}
+	if !h.b.usage.SpendBlockedToday("openai", time.Now()) {
+		t.Error("service not blocked after an oversized SSE line")
+	}
+	if got := h.b.usage.SpendToday("openai", time.Now()); got != 0 {
+		t.Errorf("spend = %d, want 0 (unknown, not charged)", got)
+	}
+	rec = h.doBody("/s/openai/v1/chat/completions",
+		`{"model":"gpt-4o","stream":true,"stream_options":{"include_usage":true}}`)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request: status %d body %s, want 429", rec.Code, rec.Body)
+	}
+}
+
+// TestUsageAccumulatorPendingLineUnit pins the reassembly at the unit
+// level: a line split at every possible byte offset still yields the same
+// counts as the single-Write version, and a pending line left unterminated
+// at the end of the stream is parsed by finish.
+func TestUsageAccumulatorPendingLineUnit(t *testing.T) {
+	whole := newUsageAccumulator("text/event-stream", costFormatOpenAI)
+	whole.Write([]byte(openAIStreamSSE))
+	wantUsage, wantKnown := whole.finish()
+
+	for split := 1; split < len(openAIStreamSSE); split++ {
+		a := newUsageAccumulator("text/event-stream", costFormatOpenAI)
+		a.Write([]byte(openAIStreamSSE[:split]))
+		a.Write([]byte(openAIStreamSSE[split:]))
+		got, known := a.finish()
+		if known != wantKnown || got != wantUsage {
+			t.Fatalf("split at %d: got %+v/%v, want %+v/%v", split, got, known, wantUsage, wantKnown)
+		}
+	}
+	// A final usage line with no trailing newline: finish must parse it.
+	a := newUsageAccumulator("text/event-stream", costFormatOpenAI)
+	a.Write([]byte("data: {\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}"))
+	got, known := a.finish()
+	if !known || got.input != 7 || got.output != 3 {
+		t.Fatalf("unterminated final line: got %+v/%v", got, known)
+	}
+}
+
+// TestWarnCostUnknownUsesConfiguredZone proves the once-per-day stderr key
+// comes from the Usage's configured zone, not the machine's. The test runs
+// with time.Local forced to UTC and the config in Los Angeles: 23:00 UTC
+// on 2026-12-06 is 15:00 PST, the same LA day, while the machine-local
+// dates differ across the two calls. A machine-zone key would print a
+// second line; the configured-zone key prints exactly one.
+func TestWarnCostUnknownUsesConfiguredZone(t *testing.T) {
+	oldLocal := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = oldLocal })
+
+	la := mustLA(t)
+	path := filepath.Join(t.TempDir(), "usage.json")
+	u, err := LoadUsage(path, la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	b := &Broker{
+		usage:       u,
+		stderr:      &stderr,
+		spendWarned: map[string]bool{},
+		now:         func() time.Time { return time.Date(2026, 12, 6, 23, 0, 0, 0, time.UTC) },
+	}
+	b.warnCostUnknown("openai")
+	b.now = func() time.Time { return time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC) } // 17:00 PST, still 2026-12-06 in LA
+	b.warnCostUnknown("openai")
+	if lines := strings.Count(stderr.String(), "keybroker:"); lines != 1 {
+		t.Errorf("stderr = %q, want exactly one line for one configured-zone day", stderr.String())
+	}
+	// One minute past local midnight: the next configured day prints again.
+	b.now = func() time.Time { return time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC) } // 17:00 PST on 2026-12-07
+	b.warnCostUnknown("openai")
+	if lines := strings.Count(stderr.String(), "keybroker:"); lines != 2 {
+		t.Errorf("stderr = %q, want a second line on the next configured-zone day", stderr.String())
 	}
 }

@@ -174,6 +174,17 @@ func (u *Usage) TodayAgent(service, agent string, now time.Time) int {
 	return u.countToday(service+"/"+agent, now)
 }
 
+// DayKey returns the local-day key ("2006-01-02") for a moment in the
+// Usage's configured zone. Callers that must match the cap day (the
+// once-per-day stderr line, for example) use this instead of formatting
+// b.now() in the machine's zone: the two dates differ for most of the day
+// outside UTC.
+func (u *Usage) DayKey(now time.Time) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.dayKey(now)
+}
+
 // countToday returns today's count for a counts-map key, or 0 when the
 // stored day is not the current local day.
 func (u *Usage) countToday(key string, now time.Time) int {

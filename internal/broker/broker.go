@@ -597,17 +597,20 @@ func (b *Broker) chargeResponse(service, agent string, priced *pricedModel, acc 
 		b.warnCostUnknown(service)
 	case costKnown && cost > 0:
 		if err := b.usage.ChargeSpend(service, agent, cost, b.now()); err != nil {
-			fmt.Fprintf(b.stderr, "keybroker: could not persist today's spend for service %q: %v. Check the usage file's permissions.\n", service, err)
+			fmt.Fprintf(b.stderr, "keybroker: could not persist today's spend for service %q: %v. Later requests are refused until the usage file is writable again; check its permissions.\n", service, err)
 		}
 		entry.CostMicroUSD = cost
 	}
 }
 
 // warnCostUnknown prints the "could not read the cost" line once per
-// service per local day. Threat: a blocked service must be visible, but a
-// runaway agent hammering it must not flood the terminal.
+// service per local day. The day key comes from the Usage's configured
+// zone, the same one the caps reset in, so the line cannot print twice on
+// one cap day or vanish across a zone boundary. Threat: a blocked service
+// must be visible, but a runaway agent hammering it must not flood the
+// terminal.
 func (b *Broker) warnCostUnknown(service string) {
-	key := service + "|" + b.now().Format("2006-01-02")
+	key := service + "|" + b.usage.DayKey(b.now())
 	b.spendWarnMu.Lock()
 	defer b.spendWarnMu.Unlock()
 	if b.spendWarned[key] {

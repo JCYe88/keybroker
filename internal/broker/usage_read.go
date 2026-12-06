@@ -46,9 +46,15 @@ type usageAccumulator struct {
 	format string // "openai" or "anthropic" (config.CostFormat*)
 	json   bool   // response was application/json (or no Content-Type)
 
-	buf       []byte   // JSON body, capped at maxJSONUsageBody
-	lines     []string // SSE lines, each capped at maxSSELine; parsed at finish
-	oversized bool     // body or line passed its cap; usage is unknown
+	buf       []byte // JSON body, capped at maxJSONUsageBody
+	oversized bool   // body or line passed its cap; usage is unknown
+
+	// SSE keeps no history: each complete line is parsed the moment its
+	// newline arrives and only the running counts survive it, so memory is
+	// bounded by maxSSELine (the pending partial line) no matter how long
+	// the stream runs. pending holds the bytes of the line not yet
+	// terminated; a Write may split a line anywhere.
+	pending []byte
 
 	// openai: the last chunk carrying a non-null usage wins.
 	oaiIn, oaiOut     int64
@@ -74,7 +80,11 @@ func newUsageAccumulator(contentType, format string) *usageAccumulator {
 	return a
 }
 
-// Write implements io.Writer.
+// Write implements io.Writer. A line may arrive split across any number of
+// Write calls: bytes accumulate in pending until the terminating newline
+// arrives, then the complete line is parsed and dropped. The maxSSELine cap
+// applies to the whole line, pending part included; a line over the cap
+// makes the usage unknown.
 func (a *usageAccumulator) Write(p []byte) (int, error) {
 	if a.json {
 		if !a.oversized {
@@ -88,30 +98,51 @@ func (a *usageAccumulator) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	for len(p) > 0 {
-		var line []byte
 		if i := bytes.IndexByte(p, '\n'); i >= 0 {
-			line, p = p[:i], p[i+1:]
-		} else {
-			line, p = p, nil
-		}
-		line = bytes.TrimSuffix(line, []byte("\r"))
-		if len(line) > maxSSELine {
-			// One enormous line: the usage in this stream cannot be
-			// trusted anymore, but the client keeps getting its bytes.
-			a.oversized = true
+			a.pending = append(a.pending, p[:i]...)
+			a.consumeLine(a.pending)
+			a.pending = a.pending[:0]
+			p = p[i+1:]
 			continue
 		}
-		if len(line) > 0 {
-			a.lines = append(a.lines, string(line))
+		a.pending = append(a.pending, p...)
+		p = nil
+		if len(a.pending) > maxSSELine {
+			// One enormous line, unterminated so far: the usage in this
+			// stream cannot be trusted anymore, but the client keeps
+			// getting its bytes.
+			a.oversized = true
+			a.pending = a.pending[:0]
 		}
 	}
 	return len(p), nil
 }
 
+// consumeLine parses one complete SSE line and folds its chunk into the
+// running counts. Non-data lines, "[DONE]" and non-JSON payloads are
+// skipped, not errors.
+func (a *usageAccumulator) consumeLine(line []byte) {
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	payload, ok := bytes.CutPrefix(line, []byte("data:"))
+	if !ok {
+		return
+	}
+	payload = bytes.TrimSpace(payload)
+	if len(payload) == 0 || string(payload) == "[DONE]" {
+		return
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(payload, &m) != nil {
+		return // not JSON: an event type this chunk does not carry
+	}
+	a.consumeChunk(m)
+}
+
 // finish parses everything seen so far and returns the token counts.
 // known is false when the counts must be treated as unknown: an oversized
 // body, a JSON body that does not parse, or a stream cut off before its
-// usage arrived.
+// usage arrived. A final line the stream never terminated (no trailing
+// newline) is parsed here.
 func (a *usageAccumulator) finish() (u tokenUsage, known bool) {
 	if a.json {
 		if a.oversized || len(a.buf) == 0 {
@@ -122,20 +153,9 @@ func (a *usageAccumulator) finish() (u tokenUsage, known bool) {
 	if a.oversized {
 		return tokenUsage{}, false
 	}
-	for _, line := range a.lines {
-		payload, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue
-		}
-		payload = strings.TrimSpace(payload)
-		if payload == "" || payload == "[DONE]" {
-			continue
-		}
-		var m map[string]json.RawMessage
-		if json.Unmarshal([]byte(payload), &m) != nil {
-			continue // not JSON: an event type this chunk does not carry
-		}
-		a.consumeChunk(m)
+	if len(a.pending) > 0 {
+		a.consumeLine(a.pending)
+		a.pending = a.pending[:0]
 	}
 	return a.finishStream()
 }

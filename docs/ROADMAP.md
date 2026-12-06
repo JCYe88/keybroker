@@ -64,9 +64,9 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 - [x] Decision made (D1): `lock` reaches the running broker through a lock file the broker checks per request, latched in memory once seen; only a valid unlock proof clears the latch.
 
 ### KB-010: Spend caps for AI APIs (status: review)
-- [x] For OpenAI-compatible and Anthropic responses, the broker reads token usage (non-streaming JSON and the final usage event in streams) and adds cost from a per-model price table in config. Local models default to $0.
+- [x] For OpenAI-compatible and Anthropic responses, the broker reads token usage (non-streaming JSON and the final usage event in streams) and adds cost from a per-model price table in config. Local models are priced by the user (for example a `"*"` entry at 0).
 - [x] Each service and each agent can have a daily dollar cap. A request is refused (429) once the cap is reached.
-- [x] README states the overshoot limit: one in-flight request can exceed the cap because cost is known only after the response.
+- [x] README states the overshoot limit: every request already in flight when the cap is reached can exceed it, because cost is known only after the response.
 - [x] Decision made: user-maintained price table in config; no shipped prices.
 
 ### KB-011: OpenAI-compatible presets (status: todo)

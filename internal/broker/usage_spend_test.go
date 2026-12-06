@@ -104,11 +104,12 @@ func TestChargeSpendZeroIsFree(t *testing.T) {
 	}
 }
 
-// TestUnwritableUsageFileDenies is the fail-closed test for spend storage:
-// with a usage file that cannot be written, the cap check and the request
-// reservation return errors, and the broker denies the request instead of
-// running uncapped.
-func TestUnwritableUsageFileDenies(t *testing.T) {
+// TestDirectoryAtUsagePathDeniesRequests is the fail-closed test for spend
+// storage: with the usage path occupied by a directory (an unwritable
+// target: a temp file cannot be renamed over it), the cap check and the
+// request reservation return errors, and the broker denies the request
+// instead of running uncapped.
+func TestDirectoryAtUsagePathDeniesRequests(t *testing.T) {
 	la := mustLA(t)
 	path := mkDirPath(t) // a directory standing in for an unwritable file
 	u, err := LoadUsage(path, la)
