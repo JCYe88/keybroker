@@ -1,0 +1,249 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"keybroker/internal/broker"
+	"keybroker/internal/config"
+)
+
+// cmdToken dispatches the token subcommands: add and revoke. Both change
+// only config.json; a running broker sees the change after a restart (D7).
+func cmdToken(args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: keybroker token add <service> --agent <name> [--cap N] | keybroker token revoke <service> --agent <name>")
+	}
+	switch args[0] {
+	case "add":
+		return cmdTokenAdd(args[1:])
+	case "revoke":
+		return cmdTokenRevoke(args[1:])
+	default:
+		return fmt.Errorf("unknown token command %q; usage: keybroker token add <service> --agent <name> [--cap N] | keybroker token revoke <service> --agent <name>", args[0])
+	}
+}
+
+// cmdTokenAdd mints one named agent token for a service. The agent name
+// and cap are checked, and the service and name checked against the
+// config, BEFORE the vault passphrase is asked for, so a bad value fails
+// without a prompt (D6). The minting itself runs after unlock through
+// mintAgentToken, which tests call directly like storeService.
+func cmdTokenAdd(args []string) error {
+	fs := flag.NewFlagSet("token add", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // the error returned below already shows the usage line
+	agent := fs.String("agent", "", "name for the new agent token")
+	capN := fs.Int("cap", 0, "max requests per day for this agent (0 = no agent cap)")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w; usage: keybroker token add <service> --agent <name> [--cap N]", err)
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: keybroker token add <service> --agent <name> [--cap N]")
+	}
+	service := fs.Arg(0)
+	if *agent == "" {
+		return errors.New("usage: keybroker token add <service> --agent <name> [--cap N]; the agent name is required")
+	}
+	// Name and cap checks first: they need no config and no passphrase.
+	if err := config.CheckAgentName(*agent); err != nil {
+		return err
+	}
+	if *capN < 0 {
+		return fmt.Errorf("--cap cannot be negative (0 means no agent cap); nothing was saved")
+	}
+
+	p, err := getPaths()
+	if err != nil {
+		return err
+	}
+	cfg, err := loadDecoyConfig(p)
+	if err != nil {
+		return err
+	}
+	svc, err := checkTokenTarget(cfg, service, *agent)
+	if err != nil {
+		return err
+	}
+	if *capN > 0 && svc.DailyRequestCap > 0 && *capN > svc.DailyRequestCap {
+		fmt.Printf("Note: the service cap of %d/day is reached first.\n", svc.DailyRequestCap)
+	}
+
+	// token add asks for the vault passphrase (D6): it proves the person
+	// running the command unlocked the vault, a speed bump against a
+	// process acting as the user.
+	if _, _, err := loadAll(p); err != nil {
+		return err
+	}
+	token, err := mintAgentToken(cfg, p.config, service, *agent, *capN, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	printAgentToken(cfg, svc, *agent, token)
+	return nil
+}
+
+// checkTokenTarget returns the service named by service, refusing unknown
+// services and names the service already uses, revoked tokens included
+// (a revoked name can never be reused, D5).
+func checkTokenTarget(cfg *config.Config, service, agent string) (*config.Service, error) {
+	svc, ok := cfg.Services[service]
+	if !ok {
+		return nil, fmt.Errorf("no service named %q; run: keybroker list", service)
+	}
+	for _, a := range svc.Agents {
+		if a.Name == agent {
+			if a.Revoked != "" {
+				return nil, fmt.Errorf("agent %q of service %q was revoked on %s; a revoked name can never be reused, pick another name", agent, service, revokedDate(a.Revoked))
+			}
+			return nil, fmt.Errorf("service %q already has an agent token named %q (agent names must be unique within a service)", service, agent)
+		}
+	}
+	return svc, nil
+}
+
+// mintAgentToken mints one agent token for a service: it generates a
+// phantom token, records only its SHA-256 hash plus the name, cap and
+// timestamps in the service's agent list, and saves the config. Nothing
+// is saved on any error. A plain function so tests call it directly, like
+// storeService.
+func mintAgentToken(cfg *config.Config, configPath, service, agent string, capN int, now time.Time) (string, error) {
+	if err := config.CheckAgentName(agent); err != nil {
+		return "", err
+	}
+	if capN < 0 {
+		return "", fmt.Errorf("--cap cannot be negative (0 means no agent cap); nothing was saved")
+	}
+	svc, ok := cfg.Services[service]
+	if !ok {
+		return "", fmt.Errorf("no service named %q; run: keybroker list", service)
+	}
+	for _, a := range svc.Agents {
+		if a.Name == agent {
+			return "", fmt.Errorf("service %q already has an agent token named %q (agent names must be unique within a service)", service, agent)
+		}
+	}
+	token, hash, err := broker.NewPhantom()
+	if err != nil {
+		return "", err
+	}
+	svc.Agents = append(svc.Agents, config.AgentToken{
+		Name:            agent,
+		PhantomSHA256:   hash,
+		DailyRequestCap: capN,
+		Created:         now.Format(time.RFC3339),
+	})
+	if err := cfg.Save(configPath); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+// cmdTokenRevoke disables one token without asking for the vault
+// passphrase (D6): it only reads and writes config.json, like the decoy
+// commands. The entry stays with a revoked timestamp (D5); a revoked
+// name can never be reused. --agent default revokes the service's
+// original token.
+func cmdTokenRevoke(args []string) error {
+	fs := flag.NewFlagSet("token revoke", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // the error returned below already shows the usage line
+	agent := fs.String("agent", "", "name of the agent token to revoke")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w; usage: keybroker token revoke <service> --agent <name>", err)
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: keybroker token revoke <service> --agent <name>")
+	}
+	service := fs.Arg(0)
+	if *agent == "" {
+		return errors.New("usage: keybroker token revoke <service> --agent <name>; the agent name is required")
+	}
+	if err := config.CheckAgentName(*agent); err != nil {
+		return err
+	}
+
+	p, err := getPaths()
+	if err != nil {
+		return err
+	}
+	cfg, err := loadDecoyConfig(p)
+	if err != nil {
+		return err
+	}
+	svc, ok := cfg.Services[service]
+	if !ok {
+		return fmt.Errorf("no service named %q; run: keybroker list", service)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if *agent == config.AgentNameDefault {
+		if svc.Revoked != "" {
+			return fmt.Errorf("the default token of service %q was already revoked on %s", service, revokedDate(svc.Revoked))
+		}
+		svc.Revoked = now
+		if err := cfg.Save(p.config); err != nil {
+			return err
+		}
+		fmt.Printf("Revoked the default token of service %q.\n", service)
+	} else {
+		found := false
+		for i := range svc.Agents {
+			if svc.Agents[i].Name == *agent {
+				if svc.Agents[i].Revoked != "" {
+					return fmt.Errorf("agent %q of service %q was already revoked on %s", *agent, service, revokedDate(svc.Agents[i].Revoked))
+				}
+				svc.Agents[i].Revoked = now
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("service %q has no agent token named %q; run: keybroker list", service, *agent)
+		}
+		if err := cfg.Save(p.config); err != nil {
+			return err
+		}
+		fmt.Printf("Revoked agent %q of service %q.\n", *agent, service)
+	}
+	fmt.Println(restartLine)
+	fmt.Println("Remove the token from that agent's config; requests with it are now refused.")
+	return nil
+}
+
+// revokedDate shortens an RFC 3339 revoked timestamp to its date part for
+// user-facing messages. The config validation guarantees the shape, so a
+// value that cannot parse prints as its raw text.
+func revokedDate(stamp string) string {
+	if t, err := time.Parse(time.RFC3339, stamp); err == nil {
+		return t.Format("2006-01-02")
+	}
+	return stamp
+}
+
+// printAgentToken shows a new agent token once, with the service's env var
+// name and base URL like printPhantom does for the original token.
+func printAgentToken(cfg *config.Config, svc *config.Service, agent, token string) {
+	fmt.Printf("\nSaved agent %q for service %q. Your real key is still only in the encrypted vault.\n", agent, svc.Name)
+	fmt.Println("Give this agent this phantom token instead (shown once, it only works through this broker):")
+	envName := svc.EnvVar
+	if envName == "" {
+		envName = upperEnvName(svc.Name)
+	}
+	fmt.Printf("\n  %s=%s\n", envName, token)
+	if svc.BaseURLEnv != "" {
+		fmt.Printf("  %s=%s\n", svc.BaseURLEnv, cfg.BaseURL(svc))
+	} else {
+		fmt.Printf("  # base URL for this service: %s\n", cfg.BaseURL(svc))
+	}
+	fmt.Println("\nThen start the broker with `keybroker run`. Restart it if it is already running.")
+}
+
+// upperEnvName derives the default env var name for a service: uppercase
+// with dashes as underscores, suffixed _API_KEY. printPhantom and
+// printAgentToken share it so a service without --env names its variable
+// the same way in both outputs.
+func upperEnvName(name string) string {
+	return strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_API_KEY"
+}

@@ -58,26 +58,26 @@ func TestAuditRowBrokerUpstreamRules(t *testing.T) {
 
 	// Allow rows: the status is the upstream's answer.
 	got := cells(allow)
-	if got[6] != "-" || got[7] != "401" || got[8] != "-" {
-		t.Errorf("allow row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/401/-", got[6], got[7], got[8])
+	if got[7] != "-" || got[8] != "401" || got[9] != "-" {
+		t.Errorf("allow row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/401/-", got[7], got[8], got[9])
 	}
 	// Deny rows: keybroker returned the status itself, no upstream involved.
 	got = cells(deny)
-	if got[6] != "403" || got[7] != "-" || got[8] != "blocked by policy: DELETE /repos/x/y" {
-		t.Errorf("deny row BROKER/UPSTREAM/REASON = %q/%q/%q, want 403/-/reason", got[6], got[7], got[8])
+	if got[7] != "403" || got[8] != "-" || got[9] != "blocked by policy: DELETE /repos/x/y" {
+		t.Errorf("deny row BROKER/UPSTREAM/REASON = %q/%q/%q, want 403/-/reason", got[7], got[8], got[9])
 	}
 	// Status 0 and empty reason both print "-".
 	got = cells(noStatus)
-	if got[6] != "-" || got[7] != "-" || got[8] != "-" {
-		t.Errorf("deny row with status 0 = %q/%q/%q, want -/-/-", got[6], got[7], got[8])
+	if got[7] != "-" || got[8] != "-" || got[9] != "-" {
+		t.Errorf("deny row with status 0 = %q/%q/%q, want -/-/-", got[7], got[8], got[9])
 	}
 	// Only "allow" contacts the upstream. A future non-allow decision (KB-007
 	// "decoy") is keybroker's own verdict, so its status prints under BROKER.
 	decoy := audit.Entry{Seq: 4, Time: "2026-01-02T03:04:08Z", Service: "openai", Method: "GET",
 		Path: "/v1/models", Decision: "decoy", Status: 401}
 	got = cells(decoy)
-	if got[6] != "401" || got[7] != "-" {
-		t.Errorf("decoy row BROKER/UPSTREAM = %q/%q, want 401/-", got[6], got[7])
+	if got[7] != "401" || got[8] != "-" {
+		t.Errorf("decoy row BROKER/UPSTREAM = %q/%q, want 401/-", got[7], got[8])
 	}
 }
 
@@ -99,20 +99,20 @@ func TestAuditRowUpstreamAndAllowRows(t *testing.T) {
 	cells := func(e audit.Entry) []string { return strings.Split(auditRow(e, loc), "\t") }
 
 	got := cells(upstream)
-	if got[6] != "-" || got[7] != "200" || got[8] != "-" {
-		t.Errorf("upstream row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/200/-", got[6], got[7], got[8])
+	if got[7] != "-" || got[8] != "200" || got[9] != "-" {
+		t.Errorf("upstream row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/200/-", got[7], got[8], got[9])
 	}
 	got = cells(allowNoStatus)
-	if got[6] != "-" || got[7] != "-" || got[8] != "-" {
-		t.Errorf("new allow row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/-/-", got[6], got[7], got[8])
+	if got[7] != "-" || got[8] != "-" || got[9] != "-" {
+		t.Errorf("new allow row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/-/-", got[7], got[8], got[9])
 	}
 	got = cells(allowOld)
-	if got[6] != "-" || got[7] != "401" || got[8] != "-" {
-		t.Errorf("old allow row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/401/-", got[6], got[7], got[8])
+	if got[7] != "-" || got[8] != "401" || got[9] != "-" {
+		t.Errorf("old allow row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/401/-", got[7], got[8], got[9])
 	}
 	got = cells(upstreamFailed)
-	if got[6] != "-" || got[7] != "502" || got[8] != "upstream request failed" {
-		t.Errorf("failed upstream row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/502/upstream request failed", got[6], got[7], got[8])
+	if got[7] != "-" || got[8] != "502" || got[9] != "upstream request failed" {
+		t.Errorf("failed upstream row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/502/upstream request failed", got[7], got[8], got[9])
 	}
 }
 
@@ -127,11 +127,11 @@ func TestShowAuditDecoyRow(t *testing.T) {
 	})
 	verified := firstVerifiedEntry(t, path)
 	cells := strings.Split(auditRow(verified, time.UTC), "\t")
-	if cells[5] != "decoy" {
-		t.Errorf("DECISION cell = %q, want decoy", cells[5])
+	if cells[6] != "decoy" {
+		t.Errorf("DECISION cell = %q, want decoy", cells[6])
 	}
-	if cells[6] != "401" || cells[7] != "-" {
-		t.Errorf("BROKER/UPSTREAM cells = %q/%q, want 401/-", cells[6], cells[7])
+	if cells[7] != "401" || cells[8] != "-" {
+		t.Errorf("BROKER/UPSTREAM cells = %q/%q, want 401/-", cells[7], cells[8])
 	}
 
 	var buf bytes.Buffer
@@ -317,7 +317,7 @@ func TestShowAuditOKLine(t *testing.T) {
 	}
 	out := buf.String()
 	firstLine, _, _ := strings.Cut(out, "\n")
-	if want := "SEQ  TIME" + strings.Repeat(" ", 21) + "SERVICE  METHOD  PATH" +
+	if want := "SEQ  TIME" + strings.Repeat(" ", 21) + "SERVICE  AGENT  METHOD  PATH" +
 		strings.Repeat(" ", 18) + "DECISION  BROKER  UPSTREAM  REASON"; firstLine != want {
 		t.Errorf("header = %q, want %q", firstLine, want)
 	}
