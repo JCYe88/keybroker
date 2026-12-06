@@ -365,8 +365,10 @@ func TestDecoyWithAgentToken(t *testing.T) {
 	if len(entries) != 1 || entries[0].Decision != "decoy" {
 		t.Fatalf("entries = %+v, want exactly one decoy entry", entries)
 	}
-	if entries[0].Agent != "pi" {
-		t.Errorf("decoy entry agent = %q, want pi (the token matched before the decoy denial)", entries[0].Agent)
+	// A decoy entry attributes the request to no agent: the decoy check runs
+	// before the agent is named, so the entry keeps the pre-KB-008 shape.
+	if entries[0].Agent != "" {
+		t.Errorf("decoy entry agent = %q, want empty (a decoy entry names no agent)", entries[0].Agent)
 	}
 }
 

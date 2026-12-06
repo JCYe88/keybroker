@@ -461,6 +461,19 @@ func TestAgentValidate(t *testing.T) {
 		c.Decoys = []Decoy{{Label: "old-env-file", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}
 		return c
 	}
+	agentEqualsOtherServiceDefault := func() *Config {
+		// openai's agent hash equals github's default hash.
+		c := twoServices()
+		c.Services["github"].PhantomSHA256 = strings.Repeat("b", 64)
+		s := c.Services["openai"]
+		s.Agents = append(s.Agents, AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"})
+		return c
+	}
+	twoServicesShareDefault := func() *Config {
+		c := twoServices()
+		c.Services["github"].PhantomSHA256 = c.Services["openai"].PhantomSHA256
+		return c
+	}
 	revokedNameReuse := func() *Config {
 		revoked := AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z", Revoked: "2026-01-03T04:05:06Z"}
 		fresh := AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("c", 64), Created: "2026-01-02T03:04:05Z"}
@@ -501,6 +514,8 @@ func TestAgentValidate(t *testing.T) {
 		{name: "agent hash equals its service hash", cfg: withAgent(base(), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("a", 64), Created: "2026-01-02T03:04:05Z"})},
 		{name: "agent hash equals another service's agent hash", cfg: dupAcrossServices()},
 		{name: "agent hash equals a decoy hash", cfg: dupWithDecoy()},
+		{name: "agent hash equals another service's default hash", cfg: agentEqualsOtherServiceDefault()},
+		{name: "two services share a default hash", cfg: twoServicesShareDefault()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

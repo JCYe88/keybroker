@@ -70,16 +70,18 @@ const (
 )
 
 // TakeBoth reserves one request for one token of a service, checking the
-// service cap and the agent cap under one lock, then increments both
+// service cap and the agent cap under one lock, then increments the
 // counters. It returns the cap that refused, or CapOK. An agent cap of 0
-// means no agent cap; an empty agent string means no agent counter is
-// charged (the broker passes it only for the default token, which has no
-// agent cap). Agent counts live in the same counts map under the
-// key "<service>/<agent>" (service names cannot contain "/"). A refused
-// request moves neither counter, so a cap check can never charge a request
-// that was denied. An unwritable usage file fails closed: TakeBoth returns
-// the error and the request is denied, so a cap cannot be bypassed by
-// making the file unwritable.
+// means no agent cap. An empty agent string means no agent counter exists
+// (the broker passes it only for the default token, which has no agent
+// cap): in that case no "<service>/<agent>" key is built or charged, so a
+// default-token request leaves usage.json with the same service-only keys
+// it had before KB-008. When an agent is named, its count lives in the
+// same counts map under "<service>/<agent>" (service names cannot contain
+// "/"). A refused request moves neither counter, so a cap check can never
+// charge a request that was denied. An unwritable usage file fails closed:
+// TakeBoth returns the error and the request is denied, so a cap cannot be
+// bypassed by making the file unwritable.
 func (u *Usage) TakeBoth(service string, serviceCap int, agent string, agentCap int, now time.Time) (CapRefusal, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -88,7 +90,10 @@ func (u *Usage) TakeBoth(service string, serviceCap int, agent string, agentCap 
 		u.Day = day
 		u.Counts = map[string]int{}
 	}
-	agentKey := service + "/" + agent
+	agentKey := ""
+	if agent != "" {
+		agentKey = service + "/" + agent
+	}
 	if serviceCap > 0 && u.Counts[service] >= serviceCap {
 		return CapRefusedService, nil
 	}
@@ -96,7 +101,9 @@ func (u *Usage) TakeBoth(service string, serviceCap int, agent string, agentCap 
 		return CapRefusedAgent, nil
 	}
 	u.Counts[service]++
-	u.Counts[agentKey]++
+	if agentKey != "" {
+		u.Counts[agentKey]++
+	}
 	return CapOK, u.saveLocked()
 }
 

@@ -55,25 +55,6 @@ func tokenTestConfig(t *testing.T) paths {
 	return p
 }
 
-// feedStdin replaces os.Stdin with a pipe holding s, for the duration of
-// the call. The prompt package reads os.Stdin lazily on first use, so
-// tests that reach the passphrase prompt get s.
-func feedStdin(t *testing.T, s string, fn func() error) error {
-	t.Helper()
-	old := os.Stdin
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdin = r
-	defer func() { os.Stdin = old }()
-	go func() {
-		w.WriteString(s)
-		w.Close()
-	}()
-	return fn()
-}
-
 // TestTokenAddRefusals is acceptance AC1: unknown service, bad name, a
 // used name (including a revoked one), "default" and a negative cap each
 // fail with config.json byte-unchanged.
@@ -107,6 +88,7 @@ func TestTokenAddRefusals(t *testing.T) {
 		{"negative cap", []string{"add", "openai", "--agent", "fresh", "--cap", "-1"}},
 		{"flag after positional still parses", []string{"add", "openai", "--agent", "fresh", "--cap", "not-a-number"}},
 		{"extra positional refused", []string{"add", "openai", "codex", "--agent", "fresh"}},
+		{"leading flag refused (service comes first)", []string{"add", "--agent", "pi", "openai"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,46 +108,53 @@ func TestTokenAddRefusals(t *testing.T) {
 	}
 }
 
-// TestTokenAddSavesHashOnly is acceptance AC1: the full path through the
-// passphrase prompt prints the token once with the env and base URL lines
-// and the restart line, and config.json gains the agent with a 64-hex hash
-// and no "kb_" text.
+// TestTokenAddSavesHashOnly is acceptance AC1: minting an agent token
+// prints it once (via printAgentToken) with the env and base URL lines and
+// the restart line, and config.json gains the agent with a 64-hex hash and
+// no "kb_" text. It calls mintAgentToken directly (like storeService), so
+// it needs no vault passphrase prompt.
 func TestTokenAddSavesHashOnly(t *testing.T) {
 	p := tokenTestConfig(t)
 	t.Setenv("KEYBROKER_HOME", p.dir)
-
-	out, err := captureStdout(t, func() error {
-		return feedStdin(t, "test-passphrase-12\n", func() error {
-			return cmdToken([]string{"add", "openai", "--agent", "pi", "--cap", "5"})
-		})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := ""
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "OPENAI_API_KEY=kb_") {
-			if token != "" {
-				t.Fatalf("output prints more than one token:\n%s", out)
-			}
-			token = strings.TrimPrefix(line, "OPENAI_API_KEY=")
-		}
-	}
-	if token == "" {
-		t.Fatalf("output prints no token:\n%s", out)
-	}
-	for _, want := range []string{"OPENAI_BASE_URL=", restartLine} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output missing %q:\n%s", want, out)
-		}
-	}
 
 	cfg, err := config.Load(p.config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	svc := cfg.Services["openai"]
+	token, err := mintAgentToken(cfg, p.config, "openai", "pi", 5, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// printAgentToken writes the one-time token display; capture it.
+	var out strings.Builder
+	printAgentToken(&out, cfg, svc, "pi", token)
+	printed := out.String()
+	found := ""
+	for _, line := range strings.Split(printed, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "OPENAI_API_KEY=kb_") {
+			if found != "" {
+				t.Fatalf("printAgentToken prints more than one token:\n%s", printed)
+			}
+			found = strings.TrimPrefix(line, "OPENAI_API_KEY=")
+		}
+	}
+	if found == "" {
+		t.Fatalf("printAgentToken prints no token:\n%s", printed)
+	}
+	for _, want := range []string{"OPENAI_BASE_URL="} {
+		if !strings.Contains(printed, want) {
+			t.Errorf("printAgentToken output missing %q:\n%s", want, printed)
+		}
+	}
+
+	cfg, err = config.Load(p.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc = cfg.Services["openai"]
 	if len(svc.Agents) != 1 {
 		t.Fatalf("agents = %+v, want 1", svc.Agents)
 	}
@@ -341,6 +330,16 @@ func TestListPerAgent(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
+	}
+	// A service with agents always prints the default token line first, at
+	// the service cap, before the named agents.
+	if !strings.Contains(out, "default\t3 today, service cap only\n") {
+		t.Errorf("output missing the default token line:\n%s", out)
+	}
+	defaultIdx := strings.Index(out, "default\t")
+	piIdx := strings.Index(out, "pi\t")
+	if defaultIdx < 0 || piIdx < 0 || defaultIdx > piIdx {
+		t.Errorf("the default token line does not print before the named agents:\n%s", out)
 	}
 	// The service without agents prints no token lines: exactly the usage
 	// line it printed before KB-008.

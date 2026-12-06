@@ -211,6 +211,7 @@ openai
   upstream: https://api.openai.com (key pinned to this host)
   ...
   tokens:
+    default 3 today, service cap only
     pi      14 today, 2000/day
     codex   3 today, service cap only
     old     1 today, service cap only, revoked 2026-01-03
@@ -251,9 +252,9 @@ The `status` field means a different thing depending on the decision:
 `verify-audit --show` prints the verified entries with `AGENT`, `BROKER`
 and `UPSTREAM` columns so the two kinds of status never sit in one column.
 The `AGENT` column names the per-agent token a request used (`default` for
-the original token); entries written before a token matched, and logs
-written before per-agent tokens existed, show `-`. Each audit entry also
-carries an `agent` field with the same value, empty when no token matched.
+the original token); entries written before a token matched, decoy entries,
+and logs written before per-agent tokens existed, show `-`. Each audit entry
+also carries an `agent` field with the same value, empty in those cases.
 Times print in your configured `timezone` (or the computer's zone).
 
 ```
@@ -264,7 +265,7 @@ SEQ  TIME                     SERVICE  AGENT   METHOD  PATH                  DEC
 3    2026-01-02 09:15:41 PST  openai   pi      POST    /v1/chat/completions  allow     -       -         -
 4    2026-01-02 09:15:42 PST  openai   pi      POST    /v1/chat/completions  upstream  -       401       -
 5    2026-01-02 09:16:02 PST  github   -       DELETE  /repos/acme/app       deny      403     -         blocked by policy: DELETE /repos/acme/app is not in this service's allow list
-6    2026-01-02 09:17:30 PST  openai   pi      GET     /v1/models            decoy     401     -         decoy token used (label "old-env-file"); unknown service or bad token
+6    2026-01-02 09:17:30 PST  openai   -       GET     /v1/models            decoy     401     -         decoy token used (label "old-env-file"); unknown service or bad token
 ```
 
 Rows 1–2 are one allowed request: logged, then answered by the provider with
@@ -415,7 +416,7 @@ broker as a separate OS user. Both are on the roadmap.
 - **The passphrase on `token add` is a speed bump, not a wall.** A process
   running as you can edit `config.json` directly and add a token hash of
   its choosing; that token works at the next `run`, like any config change.
-  The passphrase proves a human unlocked the vault, and nothing more.
+  The passphrase only proves that whoever ran the command knew it.
 - **New services need a broker restart.** A lost phantom token means
   `add --replace`.
 - **`migrate-env` reads only the `.env` file you point it at.** Keys sitting

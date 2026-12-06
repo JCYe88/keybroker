@@ -485,23 +485,19 @@ func listServices(w io.Writer, p paths) error {
 		}
 		if len(s.Agents) > 0 {
 			fmt.Fprint(w, "  tokens:\n")
+			// The default token always prints first. It carries the service
+			// cap, never an agent cap of its own.
+			defaultLine := fmt.Sprintf("    default\t%d today, service cap only", u.Today(n, now))
 			if s.Revoked != "" {
-				fmt.Fprintf(w, "    default\t%d today, %s, revoked %s\n", u.Today(n, now), serviceCapWord(s.DailyRequestCap), revokedDate(s.Revoked))
+				defaultLine += ", revoked " + revokedDate(s.Revoked)
 			}
+			fmt.Fprintln(w, defaultLine)
 			for _, a := range s.Agents {
 				fmt.Fprint(w, agentTokenLine(n, a, u, now))
 			}
 		}
 	}
 	return nil
-}
-
-// serviceCapWord describes the service cap for a per-token line.
-func serviceCapWord(capN int) string {
-	if capN > 0 {
-		return strconv.Itoa(capN) + "/day"
-	}
-	return "no cap"
 }
 
 // agentTokenLine renders one per-token line for `list`: the agent name,

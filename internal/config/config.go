@@ -407,15 +407,16 @@ func (c *Config) Validate() error {
 
 // validateTokenHashUniqueness enforces that every token hash in the config
 // (each service's default, every agent token and every decoy) is distinct.
-// The decoy checks in validateDecoys already cover decoy-vs-decoy and
-// decoy-vs-service-default collisions; this sibling catches the collisions
-// they cannot see: two agent tokens sharing a hash, and an agent token
-// whose hash equals another service's default.
+// It records them in a fixed order so the error is stable: every service's
+// default hash first (in Names() order), then every agent hash, then the
+// decoys.
 //
 // Threat: token confusion. If two entries shared a hash, a request carrying
-// one token would match two identities at once, so revoking one entry, a
-// per-agent cap or a decoy alert would not behave as recorded. Every hash
-// must name exactly one token.
+// one token would match two identities at once: two services sharing a
+// default hash would each answer to the same token, and an agent hash
+// equal to another service's default (or a decoy's) would unlock an
+// identity the audit log, a revocation or an alert would misname. Every
+// hash must name exactly one token.
 func (c *Config) validateTokenHashUniqueness() error {
 	seen := map[string]string{} // hash -> where it was seen first
 	record := func(hash, where string) error {
@@ -424,6 +425,11 @@ func (c *Config) validateTokenHashUniqueness() error {
 		}
 		seen[hash] = where
 		return nil
+	}
+	for _, name := range c.Names() {
+		if err := record(c.Services[name].PhantomSHA256, fmt.Sprintf("service %q's default token", name)); err != nil {
+			return err
+		}
 	}
 	for _, name := range c.Names() {
 		s := c.Services[name]
@@ -435,8 +441,8 @@ func (c *Config) validateTokenHashUniqueness() error {
 		}
 	}
 	for _, d := range c.Decoys {
-		if first, dup := seen[d.PhantomSHA256]; dup {
-			return fmt.Errorf("decoy %q has the same phantom_sha256 as %s (a decoy must never match a real token; remove one of them)", d.Label, first)
+		if err := record(d.PhantomSHA256, fmt.Sprintf("decoy %q", d.Label)); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -549,7 +555,7 @@ func (s *Service) Validate() error {
 		return errors.New(`auth_format must contain "{secret}" exactly once and no newlines`)
 	}
 	if !sha256RE.MatchString(s.PhantomSHA256) {
-		return errors.New("missing phantom token hash")
+		return errors.New("phantom_sha256 must be exactly 64 lowercase hex characters")
 	}
 	if len(s.Allow) == 0 {
 		return errors.New("at least one allow rule is required (default is deny)")

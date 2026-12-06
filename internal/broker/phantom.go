@@ -60,12 +60,12 @@ func MatchToken(presented string, svc *config.Service) (agent string, revoked bo
 	}
 	if eq(svc.PhantomSHA256) {
 		// The default token: named "default", revoked when the service's
-		// revoked timestamp is set.
-		return config.AgentNameDefault, svc.Revoked != "", true
+		// revoked timestamp is set. The loop below still runs, so the
+		// default match does not return early either.
+		agent, revoked, matched = config.AgentNameDefault, svc.Revoked != "", true
 	}
 	for _, a := range svc.Agents {
 		if eq(a.PhantomSHA256) {
-			// Keep comparing: no early return (see the doc comment).
 			agent, revoked, matched = a.Name, a.Revoked != "", true
 		}
 	}

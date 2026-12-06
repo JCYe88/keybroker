@@ -176,23 +176,24 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusUnauthorized, "unknown service or bad token")
 		return
 	}
-	// The token matched, so every entry from here names the agent, the
-	// "default" token included.
+	// Defense in depth: no decoy request may ever reach the transport, and
+	// none may charge the daily cap. A decoy already fails the token-match
+	// check above on its own; a request mixing a valid agent token in one
+	// header with a decoy in another passes the token-match check, so this
+	// check must run before entry.Agent is set and before allowed() and
+	// usage.Take, keeping the decoy entry unattributed and the decoy request
+	// from consuming a cap slot.
+	if decoyHit != nil {
+		deny(http.StatusUnauthorized, "unknown service or bad token")
+		return
+	}
+	// The token matched and is not a decoy, so every entry from here names
+	// the agent, the "default" token included.
 	entry.Agent = agent
 	if revoked {
 		// A revoked token answers exactly what a random unknown token gets,
 		// so the caller learns nothing; the log records the real reason.
 		denyAuditReason = fmt.Sprintf("revoked token (agent %q)", agent)
-		deny(http.StatusUnauthorized, "unknown service or bad token")
-		return
-	}
-	// Defense in depth: no decoy request may ever reach the transport, and
-	// none may charge the daily cap. In practice a decoy already fails the
-	// phantom-token check above, and a request mixing a valid phantom in one
-	// header with a decoy in another passes that check on the phantom, so
-	// this check must run before allowed() and usage.Take to keep the decoy
-	// request from consuming a cap slot.
-	if decoyHit != nil {
 		deny(http.StatusUnauthorized, "unknown service or bad token")
 		return
 	}

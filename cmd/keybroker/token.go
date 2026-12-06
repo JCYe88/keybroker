@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -40,7 +41,10 @@ func cmdTokenAdd(args []string) error {
 	capN := fs.Int("cap", 0, "max requests per day for this agent (0 = no agent cap)")
 	// Split on the service name so the flags after it parse (see
 	// splitTokenArgs).
-	positional, flagArgs := splitTokenArgs(args)
+	positional, flagArgs, ok := splitTokenArgs(args)
+	if !ok {
+		return errors.New("usage: keybroker token add <service> --agent <name> [--cap N]; the service name comes first")
+	}
 	if err := fs.Parse(flagArgs); err != nil {
 		return fmt.Errorf("%w; usage: keybroker token add <service> --agent <name> [--cap N]", err)
 	}
@@ -80,15 +84,19 @@ func cmdTokenAdd(args []string) error {
 
 	// token add asks for the vault passphrase (D6): it proves the person
 	// running the command unlocked the vault, a speed bump against a
-	// process acting as the user.
-	if _, _, err := loadAll(p); err != nil {
+	// process acting as the user. The vault is opened and closed here even
+	// though the token write only touches config.json, so the passphrase is
+	// verified before anything is saved.
+	_, v, err := loadAll(p)
+	if err != nil {
 		return err
 	}
+	defer v.Close()
 	token, err := mintAgentToken(cfg, p.config, service, *agent, *capN, time.Now().UTC())
 	if err != nil {
 		return err
 	}
-	printAgentToken(cfg, svc, *agent, token)
+	printAgentToken(os.Stdout, cfg, svc, *agent, token)
 	fmt.Println(restartLine)
 	return nil
 }
@@ -113,21 +121,27 @@ func checkTokenTarget(cfg *config.Config, service, agent string) (*config.Servic
 }
 
 // splitTokenArgs separates the one positional service name from the flag
-// arguments. The usage line is `token add <service> --agent <name>`, and
-// Go's flag package stops at the first positional argument, so the split
-// happens on the first argument that is not a flag. Flags after the
-// positional ("--cap 5") are flags again; "--" ends flag parsing and every
-// argument after it is positional.
-func splitTokenArgs(args []string) (positional, flags []string) {
+// arguments. The usage line is `token add <service> --agent <name>`: the
+// service comes FIRST, then the flags. Go's flag package stops at the first
+// positional argument, so the split happens on the first argument that is
+// not a flag. Flags after the positional ("--cap 5") are flags again; "--"
+// ends flag parsing and every argument after it is positional. A leading
+// flag (other than "--") is refused: the caller put a flag where the
+// service belongs, which Go's flag package would silently mis-parse.
+// hasPositional reports false when the first argument is a flag.
+func splitTokenArgs(args []string) (positional, flags []string, ok bool) {
+	if len(args) > 0 && strings.HasPrefix(args[0], "-") && args[0] != "--" {
+		return nil, nil, false
+	}
 	for i, a := range args {
 		if a == "--" {
-			return append(args[:i], args[i+1:]...), nil
+			return append(args[:i], args[i+1:]...), nil, true
 		}
 		if !strings.HasPrefix(a, "-") {
-			return args[i : i+1], append(append([]string{}, args[:i]...), args[i+1:]...)
+			return args[i : i+1], append(append([]string{}, args[:i]...), args[i+1:]...), true
 		}
 	}
-	return nil, args
+	return nil, args, true
 }
 
 // mintAgentToken mints one agent token for a service: it generates a
@@ -178,7 +192,10 @@ func cmdTokenRevoke(args []string) error {
 	agent := fs.String("agent", "", "name of the agent token to revoke")
 	// Split on the service name so the flags after it parse (see
 	// splitTokenArgs).
-	positional, flagArgs := splitTokenArgs(args)
+	positional, flagArgs, ok := splitTokenArgs(args)
+	if !ok {
+		return errors.New("usage: keybroker token revoke <service> --agent <name>; the service name comes first")
+	}
 	if err := fs.Parse(flagArgs); err != nil {
 		return fmt.Errorf("%w; usage: keybroker token revoke <service> --agent <name>", err)
 	}
@@ -258,21 +275,22 @@ func revokedDate(stamp string) string {
 }
 
 // printAgentToken shows a new agent token once, with the service's env var
-// name and base URL like printPhantom does for the original token.
-func printAgentToken(cfg *config.Config, svc *config.Service, agent, token string) {
-	fmt.Printf("\nSaved agent %q for service %q. Your real key is still only in the encrypted vault.\n", agent, svc.Name)
-	fmt.Println("Give this agent this phantom token instead (shown once, it only works through this broker):")
+// name and base URL like printPhantom does for the original token. It
+// writes to w so tests can capture the output without touching os.Stdout.
+func printAgentToken(w io.Writer, cfg *config.Config, svc *config.Service, agent, token string) {
+	fmt.Fprintf(w, "\nSaved agent %q for service %q. Your real key is still only in the encrypted vault.\n", agent, svc.Name)
+	fmt.Fprintln(w, "Give this agent this phantom token instead (shown once, it only works through this broker):")
 	envName := svc.EnvVar
 	if envName == "" {
 		envName = upperEnvName(svc.Name)
 	}
-	fmt.Printf("\n  %s=%s\n", envName, token)
+	fmt.Fprintf(w, "\n  %s=%s\n", envName, token)
 	if svc.BaseURLEnv != "" {
-		fmt.Printf("  %s=%s\n", svc.BaseURLEnv, cfg.BaseURL(svc))
+		fmt.Fprintf(w, "  %s=%s\n", svc.BaseURLEnv, cfg.BaseURL(svc))
 	} else {
-		fmt.Printf("  # base URL for this service: %s\n", cfg.BaseURL(svc))
+		fmt.Fprintf(w, "  # base URL for this service: %s\n", cfg.BaseURL(svc))
 	}
-	fmt.Println("\nThen start the broker with `keybroker run`. Restart it if it is already running.")
+	fmt.Fprintln(w, "\nThen start the broker with `keybroker run`. Restart it if it is already running.")
 }
 
 // upperEnvName derives the default env var name for a service: uppercase

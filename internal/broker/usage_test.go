@@ -3,6 +3,7 @@ package broker
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -352,5 +353,48 @@ func TestTakeBothCapsAtomic(t *testing.T) {
 	}
 	if refused != int64(workers*perWorker-6) {
 		t.Errorf("refusals = %d, want %d", refused, workers*perWorker-6)
+	}
+}
+
+// TestDefaultTokenChargesNoAgentKey proves the default token leaves
+// usage.json with service-only keys: neither a plain Take nor a broker
+// request carrying the default token writes a "<service>/<agent>" key, so
+// the on-disk shape for single-token services is exactly what it was
+// before KB-008.
+func TestDefaultTokenChargesNoAgentKey(t *testing.T) {
+	la := mustLA(t)
+	now := laTime(t, 2026, time.December, 6, 12, 0, 0)
+
+	// A plain Take charges only the service key.
+	u := newUsage(t, la)
+	if ok, err := u.Take("openai", 0, now); err != nil || !ok {
+		t.Fatalf("take: ok=%v err=%v", ok, err)
+	}
+	for key := range u.Counts {
+		if strings.Contains(key, "/") {
+			t.Errorf("Take wrote agent-style key %q; usage.json must stay service-only", key)
+		}
+	}
+
+	// A broker request with the default token must do the same: the usage
+	// file it writes holds no "/" key.
+	dir := t.TempDir()
+	path := dir + "/usage.json"
+	bu, err := LoadUsage(path, la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, nil, nil)
+	h.b.usage = bu
+	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != 200 {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+	for key := range bu.Counts {
+		if strings.Contains(key, "/") {
+			t.Errorf("default-token request wrote agent-style key %q", key)
+		}
+	}
+	if got := bu.countToday("openai", now); got == 0 {
+		t.Error("the default token did not charge the service counter")
 	}
 }
