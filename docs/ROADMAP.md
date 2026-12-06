@@ -73,21 +73,23 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 - [x] `openai-compatible` preset for LiteLLM, vLLM and similar servers: requires `--upstream`; allows `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/embeddings`; verify path `GET /v1/models`.
 - [x] README section for using keybroker with a coding agent's model config (base URL plus `kb_` token).
 
-### KB-012: Start at login and reload (status: review)
+### KB-012: Start at login and reload (status: done)
 - [x] `keybroker reload` applies added or removed services without restarting.
 - [x] Optional start at login on macOS (launchd).
 - [x] Decision made: starts sealed; `keybroker unlock` sends the passphrase over a 0600 Unix socket; nothing stores it.
 
-### KB-013: Release and launch (status: todo)
-- [ ] License chosen (Joey's decision).
-- [ ] Release builds for macOS, Linux and Windows with checksums; Homebrew tap.
+### KB-013: Release and launch (status: in progress)
+- [x] License chosen (Joey's decision). Apache-2.0.
+- [ ] Release builds for macOS and Linux with checksums.
 - [ ] README quick start that works in two minutes; demo recording of a blocked prompt-injection attempt.
 - [ ] Repo made public only after KB-001 to KB-006 are done.
+- [ ] Deferred to the last step of v0.1: Homebrew tap, release signing (Joey's decision).
 
 ### KB-014: migrate-env skips keys defined more than once (status: done)
 A key variable defined more than once in the .env file is skipped instead of migrating one value and leaving the other.
 
 ## v0.2: Agent safety
+- Windows support: hidden passphrase input, ACL checks, protected unlock socket, then Windows release builds (deferred by Joey, no Windows test machine).
 - Phone approval for risky actions (for example through ntfy or Telegram).
 - Private prompt-injection check on tool results, running on a local model.
 - `keybroker exec -- <cmd>` wrapper that sets base URLs and tokens for one command.
