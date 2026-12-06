@@ -104,7 +104,7 @@ func planMigrate(file string, lines []envfile.Line) migratePlan {
 // from the file.
 func duplicateKeySkipReason(key, file string, lines []envfile.Line) string {
 	defs := 0
-	real := false
+	hasReal := false
 	var lineNums []int
 	for i, l := range lines {
 		if l.Key != key {
@@ -113,23 +113,17 @@ func duplicateKeySkipReason(key, file string, lines []envfile.Line) string {
 		defs++
 		lineNums = append(lineNums, i+1)
 		if l.Value != "" && !broker.IsPhantom(l.Value) {
-			real = true
+			hasReal = true
 		}
 	}
-	if defs < 2 || !real {
+	if defs < 2 || !hasReal {
 		return ""
 	}
 	nums := make([]string, len(lineNums))
 	for i, n := range lineNums {
 		nums[i] = strconv.Itoa(n)
 	}
-	var where string
-	switch len(nums) {
-	case 2:
-		where = fmt.Sprintf("lines %s and %s", nums[0], nums[1])
-	default:
-		where = "lines " + strings.Join(nums[:len(nums)-1], ", ") + " and " + nums[len(nums)-1]
-	}
+	where := "lines " + strings.Join(nums[:len(nums)-1], ", ") + " and " + nums[len(nums)-1]
 	return fmt.Sprintf("%s is defined %d times (%s), so keybroker cannot tell which value your app reads. The key is still in %s. Keep one line, then run migrate-env again.",
 		key, defs, where, file)
 }

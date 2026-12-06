@@ -453,6 +453,9 @@ func TestPlanMigrateNeverMovesDuplicatedKey(t *testing.T) {
 		moveKey   string   // a non-duplicated key that still moves, or ""
 		moveValue string
 		moveToken string
+		// wantUntouched lists raw lines that must appear in the output
+		// exactly as they were in the input.
+		wantUntouched []string
 	}{
 		{
 			name:      "duplicated key with different values stays untouched",
@@ -494,8 +497,9 @@ func TestPlanMigrateNeverMovesDuplicatedKey(t *testing.T) {
 			name: "duplicated key with custom base URL: key and base URL lines stay untouched",
 			content: "OPENAI_API_KEY=sk-EXAMPLE-0001\nOPENAI_API_KEY=sk-EXAMPLE-0002\n" +
 				"OPENAI_BASE_URL=https://proxy.example/v1\n",
-			dupKey:    "OPENAI_API_KEY",
-			dupValues: []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+			dupKey:        "OPENAI_API_KEY",
+			dupValues:     []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+			wantUntouched: []string{"OPENAI_BASE_URL=https://proxy.example/v1"},
 		},
 		{
 			name: "duplicated openai skips while anthropic moves",
@@ -537,6 +541,11 @@ func TestPlanMigrateNeverMovesDuplicatedKey(t *testing.T) {
 			for _, v := range tc.dupValues {
 				if !strings.Contains(out, tc.dupKey+"="+v) {
 					t.Errorf("value %q of duplicated key %s is gone from output:\n%s", v, tc.dupKey, out)
+				}
+			}
+			for _, raw := range tc.wantUntouched {
+				if !strings.Contains(out, raw) {
+					t.Errorf("line %q should be untouched but is missing from output:\n%s", raw, out)
 				}
 			}
 			for _, l := range envfile.Parse(out) {

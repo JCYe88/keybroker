@@ -86,7 +86,7 @@ Changes to these need a "Security impact" section in the pull request that names
 2. Implement the chunk, run the four commands, commit locally.
 3. Write the chunk report to `.chunk-report.md` in the repo root (it is gitignored) and stop.
 4. Claude reviews the local branch. If it requests changes, Joey passes you a fix prompt; fix, commit, update `.chunk-report.md`, stop again.
-5. When Joey says the review passed, push the branch and open a pull request with `.chunk-report.md` as the description and a Conventional Commits title (`gh pr create --title "fix(migrate-env): KB-014 skip keys defined twice" --body-file .chunk-report.md`).
+5. When Joey says the review passed, push the branch and open a pull request with `.chunk-report.md` as the description and a Conventional Commits title (`gh pr create --title "<type>(<scope>): KB-<nnn> <summary>" --body-file .chunk-report.md`).
 
 ## Chunk report (`.chunk-report.md`, later the pull request description)
 
