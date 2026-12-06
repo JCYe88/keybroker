@@ -11,7 +11,7 @@ Roadmap and acceptance criteria: [docs/ROADMAP.md](docs/ROADMAP.md).
 ## Roles
 
 * **Joey** owns the project, approves plans and merges pull requests.
-* **The coding agent** (usually pi.dev) implements one roadmap item ("chunk") per branch and opens a pull request with a chunk report.
+* **The coding agent** (usually pi.dev) implements one roadmap item ("chunk") per branch, commits locally, writes the chunk report to `.chunk-report.md` and stops. It does not push or open a pull request until Joey says the review passed.
 * **Claude** acts as product manager and reviewer: writes chunk specs and prompts, reviews pull requests, keeps the roadmap current. Claude does not merge.
 
 ## Commands
@@ -23,7 +23,7 @@ go test -race ./...
 go build -trimpath -o keybroker ./cmd/keybroker
 ```
 
-Run all four before opening a pull request. Paste their real output in the chunk report.
+Run all four before asking for review. Paste their real output in the chunk report.
 
 ## Layout
 
@@ -56,7 +56,7 @@ Changes to these need a "Security impact" section in the pull request that names
 4. **Never weaken a security default** (loopback-only listen, https-only upstreams, default-deny rules, permission checks, no passphrase from env or files, TLS verification on) without sign-off.
 5. **Every behavior change ships with tests.** Every new security check ships with a test that proves it blocks its attack.
 6. **No network in tests.** Use `httptest`.
-7. **One chunk per branch.** Branch name: `kb-<id>-<short-slug>`, for example `kb-003-verify-key-on-add`.
+7. **One chunk per branch.** Branch name: `kb-<id>-<short-slug>`, for example `kb-003-verify-key-on-add`. Commit locally; do not push or open a pull request until Joey confirms the review passed.
 8. **No drive-by changes.** List problems you notice outside the task in the report.
 9. **Keep docs true.** If behavior changes, update README.md (usage, threat model, known limits) in the same pull request.
 10. **Audit log and config formats are contracts.** Do not rename or remove JSON fields without a migration plan in the spec; old audit logs must still verify.
@@ -78,7 +78,15 @@ Changes to these need a "Security impact" section in the pull request that names
 * README and docs updated where behavior changed.
 * The report follows ANTI-SLOP.md.
 
-## Chunk report (pull request description)
+## Workflow for each chunk
+
+1. Create branch `kb-<id>-<slug>` from an up-to-date `main`.
+2. Implement the chunk, run the four commands, commit locally.
+3. Write the chunk report to `.chunk-report.md` in the repo root (it is gitignored) and stop.
+4. Claude reviews the local branch. If it requests changes, Joey passes you a fix prompt; fix, commit, update `.chunk-report.md`, stop again.
+5. When Joey says the review passed, push the branch and open a pull request with `.chunk-report.md` as the description (`gh pr create --body-file .chunk-report.md`).
+
+## Chunk report (`.chunk-report.md`, later the pull request description)
 
 Use this structure exactly. It is required structure, not a wrap-up.
 

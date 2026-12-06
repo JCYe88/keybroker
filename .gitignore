@@ -1,3 +1,4 @@
 /keybroker
 *.exe
 /dist/
+/.chunk-report.md

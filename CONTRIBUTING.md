@@ -4,9 +4,10 @@
 
 1. Each piece of work is a **chunk** from [docs/ROADMAP.md](docs/ROADMAP.md), with an ID like `KB-003`.
 2. Claude writes the chunk spec and a prompt for the coding agent. Joey approves it.
-3. The coding agent works on branch `kb-<id>-<slug>` and opens a pull request using the chunk report in [AGENTS.md](AGENTS.md).
-4. Claude reviews the pull request (format in [CLAUDE.md](CLAUDE.md)). The coding agent fixes findings on the same branch.
-5. Joey merges. Nobody else merges to `main`.
+3. The coding agent works on branch `kb-<id>-<slug>`, commits locally and writes `.chunk-report.md` (format in [AGENTS.md](AGENTS.md)). It does not push yet.
+4. Claude reviews the local branch on Joey's Mac (format in [CLAUDE.md](CLAUDE.md)). The coding agent fixes findings on the same branch until the review passes.
+5. The coding agent pushes the branch and opens a pull request with `.chunk-report.md` as the description.
+6. Joey merges. Nobody else merges to `main`.
 
 ## Setup
 

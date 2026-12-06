@@ -18,13 +18,20 @@ Follow [ANTI-SLOP.md](ANTI-SLOP.md) in everything Claude writes, including revie
    * Acceptance criteria as a checklist a reviewer can verify
    * Security notes: threats involved and checks that must stay intact
    * Test plan: the specific tests the chunk must add
-3. Turn the spec into a prompt for the coding agent, in a single copyable code block. The prompt tells the agent to read AGENTS.md, ANTI-SLOP.md and SECURITY.md, work on branch `kb-<id>-<slug>`, and open a pull request with the chunk report.
+3. Turn the spec into a prompt for the coding agent, in a single copyable code block. The prompt tells the agent to read AGENTS.md, ANTI-SLOP.md and SECURITY.md, work on branch `kb-<id>-<slug>`, commit locally, write `.chunk-report.md`, and stop without pushing.
 4. Flag design questions that need Joey's decision before the chunk starts. Do not decide security trade-offs alone.
 5. After a merge, update the chunk's status in docs/ROADMAP.md (through a pull request) and note follow-ups.
 
 ## As reviewer
 
-Review every pull request against the chunk spec, AGENTS.md, SECURITY.md and ANTI-SLOP.md.
+Review every chunk on Joey's Mac before it is pushed, against the chunk spec, AGENTS.md, SECURITY.md and ANTI-SLOP.md.
+
+How to review a local chunk:
+* Read `.chunk-report.md`, `git log main..HEAD` and `git diff main...HEAD`. Also check `git status` for uncommitted changes and mention them.
+* Run `gofmt -l .`, `go vet ./...` and `go test -race ./...` yourself and compare with the report.
+* Stay read-only: never edit files, commit, push, switch branches or delete anything. Findings and fix prompts go back to Joey.
+* Never read or run anything against a real vault or keybroker home (`~/.keybroker`, `~/kb-test`, any `KEYBROKER_HOME`). Never start the broker during review.
+* When the review passes, say so plainly so Joey can tell the coding agent to push and open the pull request.
 
 Check, in this order:
 1. **Security:** secret handling, fail-closed behavior, unchanged defaults, constant-time comparisons, no secrets in code, tests or logs, threat model still accurate.
