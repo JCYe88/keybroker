@@ -26,6 +26,31 @@ type Rule struct {
 	PathPrefix string   `json:"path_prefix"`
 }
 
+// AgentToken is one named phantom token for a single agent of a service.
+// The service's own PhantomSHA256 stays the `default` token; each entry
+// here adds one more token that unlocks the same service under its own
+// optional daily cap.
+type AgentToken struct {
+	// Name identifies the agent (for example "pi"). It follows the service
+	// name rules, is unique within the service including revoked entries,
+	// and may not be "default", which is reserved for the service's own
+	// PhantomSHA256 token.
+	Name string `json:"name"`
+	// PhantomSHA256 is the hex SHA-256 hash of the agent's token, exactly
+	// 64 lowercase hex characters. The token itself is never stored and
+	// must be unique across every token hash in the config.
+	PhantomSHA256 string `json:"phantom_sha256"`
+	// DailyRequestCap limits this agent to N requests per local day on top
+	// of the service cap (0 = no agent cap). A request needs a free slot
+	// under both caps; the service cap counts every token of the service.
+	DailyRequestCap int `json:"daily_request_cap"`
+	// Created is the RFC 3339 UTC timestamp of when the token was made.
+	Created string `json:"created"`
+	// Revoked is the RFC 3339 UTC timestamp of when the token was revoked,
+	// empty while it works. A revoked name can never be reused.
+	Revoked string `json:"revoked,omitempty"`
+}
+
 // Service is one upstream API the broker can sign requests for.
 type Service struct {
 	Name            string `json:"name"`
@@ -38,6 +63,13 @@ type Service struct {
 	EnvVar          string `json:"env_var,omitempty"`
 	BaseURLEnv      string `json:"base_url_env,omitempty"`
 	BaseURLSuffix   string `json:"base_url_suffix,omitempty"`
+	// Revoked is the RFC 3339 UTC timestamp of when the default token
+	// (PhantomSHA256) was revoked, empty while it works. A running broker
+	// read the config at startup, so it takes effect at the next run.
+	Revoked string `json:"revoked,omitempty"`
+	// Agents are the extra named tokens of this service. Empty for
+	// services without them, which omits the key entirely.
+	Agents []AgentToken `json:"agents,omitempty"`
 	// VerifyPath is the endpoint `add` checks a pasted key against, e.g.
 	// "/v1/models". It is runtime-only and must never reach config.json.
 	VerifyPath string `json:"-"`
@@ -367,6 +399,46 @@ func (c *Config) Validate() error {
 	if err := c.validateDecoys(); err != nil {
 		return err
 	}
+	if err := c.validateTokenHashUniqueness(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateTokenHashUniqueness enforces that every token hash in the config
+// (each service's default, every agent token and every decoy) is distinct.
+// The decoy checks in validateDecoys already cover decoy-vs-decoy and
+// decoy-vs-service-default collisions; this sibling catches the collisions
+// they cannot see: two agent tokens sharing a hash, and an agent token
+// whose hash equals another service's default.
+//
+// Threat: token confusion. If two entries shared a hash, a request carrying
+// one token would match two identities at once, so revoking one entry, a
+// per-agent cap or a decoy alert would not behave as recorded. Every hash
+// must name exactly one token.
+func (c *Config) validateTokenHashUniqueness() error {
+	seen := map[string]string{} // hash -> where it was seen first
+	record := func(hash, where string) error {
+		if first, dup := seen[hash]; dup {
+			return fmt.Errorf("%s has the same phantom_sha256 as %s (every token hash must be unique; a token must unlock exactly one identity)", where, first)
+		}
+		seen[hash] = where
+		return nil
+	}
+	for _, name := range c.Names() {
+		s := c.Services[name]
+		for i := range s.Agents {
+			a := &s.Agents[i]
+			if err := record(a.PhantomSHA256, fmt.Sprintf("agent %q of service %q", a.Name, name)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, d := range c.Decoys {
+		if first, dup := seen[d.PhantomSHA256]; dup {
+			return fmt.Errorf("decoy %q has the same phantom_sha256 as %s (a decoy must never match a real token; remove one of them)", d.Label, first)
+		}
+	}
 	return nil
 }
 
@@ -476,7 +548,7 @@ func (s *Service) Validate() error {
 	if strings.Count(s.AuthFormat, "{secret}") != 1 || strings.ContainsAny(s.AuthFormat, "\r\n") {
 		return errors.New(`auth_format must contain "{secret}" exactly once and no newlines`)
 	}
-	if len(s.PhantomSHA256) != 64 {
+	if !sha256RE.MatchString(s.PhantomSHA256) {
 		return errors.New("missing phantom token hash")
 	}
 	if len(s.Allow) == 0 {
@@ -497,6 +569,88 @@ func (s *Service) Validate() error {
 	}
 	if s.DailyRequestCap < 0 {
 		return errors.New("daily_request_cap cannot be negative")
+	}
+	if s.Revoked != "" {
+		if _, err := time.Parse(time.RFC3339, s.Revoked); err != nil {
+			return errors.New("revoked must be an RFC 3339 UTC timestamp such as \"2026-01-02T03:04:05Z\"")
+		}
+	}
+	seenAgent := map[string]bool{}
+	for i, a := range s.Agents {
+		// Name rules: the same shape as service names. Threat: an agent
+		// name reaches terminal output (list, alerts) and audit reason
+		// fields; the regex admits no control bytes, spaces or path shapes,
+		// so a crafted name cannot inject into either.
+		if !nameRE.MatchString(a.Name) {
+			return fmt.Errorf("agents[%d]: name must be lowercase letters, digits or dashes (max 32)", i)
+		}
+		// Reserved name: "default" belongs to the service's own token.
+		// Threat: without this an agent entry could shadow the default
+		// token's identity, and the audit log would name two tokens the
+		// same, making revocation ambiguous.
+		if a.Name == AgentNameDefault {
+			return fmt.Errorf("agents[%d]: name %q is reserved for the service's original token; pick another name", i, a.Name)
+		}
+		// Unique within the service, revoked entries included. Threat: a
+		// revoked name must never come back, and two entries with one name
+		// would make `token revoke` and the audit log ambiguous.
+		if seenAgent[a.Name] {
+			return fmt.Errorf("agents[%d]: name %q is used more than once (a revoked name can never be reused)", i, a.Name)
+		}
+		seenAgent[a.Name] = true
+		// Hash shape: exactly 64 lowercase hex characters, the same rule
+		// as decoys. Threat: the broker compares this hash with
+		// subtle.ConstantTimeCompare against a fixed-shape hex digest; any
+		// other shape could never match and would silently dead-end the
+		// token, so it is refused at load instead.
+		if !sha256RE.MatchString(a.PhantomSHA256) {
+			return fmt.Errorf("agents[%d] (%s): phantom_sha256 must be exactly 64 lowercase hex characters (run keybroker token add to make a token)", i, a.Name)
+		}
+		// A token unlocks exactly one service (KB-008 D9). Threat: token
+		// confusion. If an agent hash equalled the service's own default
+		// hash, revoking or re-issuing one would not affect the other, and
+		// the audit agent name would lie about which token was used.
+		if a.PhantomSHA256 == s.PhantomSHA256 {
+			return fmt.Errorf("agents[%d] (%s) has the same phantom_sha256 as the service's default token (a token must unlock exactly one identity)", i, a.Name)
+		}
+		// Cap: 0 means no agent cap. Threat: a negative cap would be
+		// treated as "no cap" by the counter, turning a typo into an
+		// unlimited budget.
+		if a.DailyRequestCap < 0 {
+			return fmt.Errorf("agents[%d] (%s): daily_request_cap cannot be negative", i, a.Name)
+		}
+		// Timestamps: RFC 3339, like decoy Created. Threat: a corrupt or
+		// non-UTC timestamp would print raw in `list` and defeat the
+		// "revoked names are never reused" audit trail.
+		if _, err := time.Parse(time.RFC3339, a.Created); err != nil {
+			return fmt.Errorf("agents[%d] (%s): created must be an RFC 3339 UTC timestamp such as \"2026-01-02T03:04:05Z\"", i, a.Name)
+		}
+		if a.Revoked != "" {
+			if _, err := time.Parse(time.RFC3339, a.Revoked); err != nil {
+				return fmt.Errorf("agents[%d] (%s): revoked must be an RFC 3339 UTC timestamp such as \"2026-01-02T03:04:05Z\"", i, a.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// AgentNameDefault is the reserved agent name of a service's original
+// token (its PhantomSHA256). No agent entry may use it.
+const AgentNameDefault = "default"
+
+// CheckAgentName validates an agent name given to `keybroker token add`
+// before anything is written. It applies the same rules as the load-time
+// check in Service.Validate (the service name shape, and the reserved
+// name), so a bad name fails at the command line instead of turning into a
+// config the broker refuses to start with. Uniqueness within the service
+// cannot be checked here: it needs the loaded config; the command checks
+// it separately.
+func CheckAgentName(name string) error {
+	if !nameRE.MatchString(name) {
+		return fmt.Errorf("agent name %q must be lowercase letters, digits or dashes (max 32)", name)
+	}
+	if name == AgentNameDefault {
+		return fmt.Errorf("agent name %q is reserved for the service's original token; pick another name", name)
 	}
 	return nil
 }
