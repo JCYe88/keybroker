@@ -123,6 +123,62 @@ entirely and saves the key unchecked:
 With `--no-verify` a wrong key stays in the vault and shows up as a 401 from
 the provider on the first real request.
 
+### Self-hosted OpenAI-compatible servers
+
+The `openai-compatible` preset covers LiteLLM, vLLM and similar servers.
+It allows exactly four calls: `GET /v1/models`, `POST /v1/chat/completions`,
+`POST /v1/completions` and `POST /v1/embeddings`. Everything else (file
+uploads, fine-tuning, batch, admin routes) is refused with 403 before the
+real key is injected. The preset ships no upstream: your key belongs to
+your server, not to a default host, so `add` requires `--upstream`.
+
+```bash
+./keybroker add litellm --preset openai-compatible --upstream https://llm.example.com
+# or use the preset name as the service name:
+./keybroker add openai-compatible --upstream https://llm.example.com
+```
+
+`--preset <name>` starts any service from a preset's rules while the service
+keeps its own name. `--allow`, `--cap` and the other flags still override
+the preset. The upstream must be `https://host` with no path prefix, like
+every keybroker upstream.
+
+### Use keybroker with a coding agent
+
+The broker routes `/s/<service>/<path>` to that service's upstream: a request
+to `http://127.0.0.1:8787/s/litellm/v1/chat/completions` goes to
+`https://<your server>/v1/chat/completions` with the real key injected. So
+any OpenAI-compatible client can point at keybroker: give it the base URL
+`http://127.0.0.1:8787/s/<service>/v1` and use the `kb_` token that `add`
+printed as its API key. The `/v1` matters: the broker forwards everything
+after `/s/<service>` to your server unchanged, and the preset's rules cover
+only `/v1/...` paths. `keybroker list` prints each service's local URL;
+`keybroker env` prints export lines for services that define a base-URL
+variable.
+
+OpenAI-SDK-style environment setup (the SDK appends `/chat/completions` to
+the base URL it is given):
+
+```bash
+export OPENAI_BASE_URL=http://127.0.0.1:8787/s/litellm/v1
+export OPENAI_API_KEY=kb_IbjPedJ_4aeFZzQ4Pc_Dhn2lD6g1mj1WJw1uoUNgXvg  # the token add printed
+```
+
+A coding agent's model config takes the same two values; the field names
+vary by tool:
+
+```json
+{
+  "base_url": "http://127.0.0.1:8787/s/litellm/v1",
+  "api_key": "the kb_ token add printed",
+  "model": "whatever your server serves"
+}
+```
+
+If the agent leaks its configuration, what leaks is a localhost URL and a
+`kb_` token that works nowhere except through your own broker, under the
+rules and caps you set.
+
 ### Other commands
 
 | Command | What it does |
@@ -564,6 +620,12 @@ broker as a separate OS user. Both are on the roadmap.
 - **An older keybroker binary refuses a config with spend caps.** The
   `cost_format`, `prices` and `daily_spend_cap_usd` fields are new; update
   before setting one, or an old `run` will not start.
+- **Upstreams must be `https://host` with no path prefix.** keybroker
+  refuses http upstreams and upstreams carrying a path, so a local server
+  that only listens on plain http (a common LiteLLM or vLLM setup) needs
+  TLS in front of it, for example a reverse proxy on the same host. The
+  `openai-compatible` preset inherits this rule: its `--upstream` must be
+  https and host-only.
 - **Not independently audited.**
 
 ## Roadmap (from the product plan)

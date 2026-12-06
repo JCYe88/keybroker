@@ -180,6 +180,37 @@ var (
 // Presets are safe starting points. Note GitHub defaults to read-only.
 func Presets() map[string]Service {
 	return map[string]Service{
+		// openai-compatible is a narrow preset for self-hosted OpenAI-compatible
+		// servers (LiteLLM, vLLM and similar). It ships no Upstream on purpose:
+		// the user must pass --upstream, because the key belongs to their server
+		// and keybroker must never guess which host that is. The four Allow
+		// rules cover exactly the endpoints such servers share (list models,
+		// chat, completions, embeddings) and nothing else. Threat: a hijacked
+		// agent calling file upload, fine-tune, batch or admin routes with the
+		// real key; the rules deny those calls at the broker, before the key is
+		// injected, whatever the server would have allowed. CostFormat is
+		// "openai" because these servers answer with OpenAI-shaped usage fields,
+		// so a spend cap can price them. VerifyPath checks a pasted key with
+		// GET /v1/models, the one read endpoint every compatible server has.
+		// EnvVar and BaseURLEnv stay empty so migrate-env can never map a key
+		// from a .env file onto this preset: only the user knows which
+		// self-hosted server a key belongs to.
+		"openai-compatible": {
+			Upstream:   "",
+			AuthHeader: "Authorization",
+			AuthFormat: "Bearer {secret}",
+			Allow: []Rule{
+				{Methods: []string{"GET"}, PathPrefix: "/v1/models"},
+				{Methods: []string{"POST"}, PathPrefix: "/v1/chat/completions"},
+				{Methods: []string{"POST"}, PathPrefix: "/v1/completions"},
+				{Methods: []string{"POST"}, PathPrefix: "/v1/embeddings"},
+			},
+			DailyRequestCap: 1000,
+			CostFormat:      CostFormatOpenAI,
+			EnvVar:          "",
+			BaseURLEnv:      "",
+			VerifyPath:      "/v1/models",
+		},
 		"openai": {
 			Upstream:        "https://api.openai.com",
 			AuthHeader:      "Authorization",
@@ -216,13 +247,30 @@ func Presets() map[string]Service {
 }
 
 // PresetForEnvVar finds the preset whose env var matches, for .env migration.
+// Presets without an env var (openai-compatible ships none: only the user
+// knows which self-hosted server a key belongs to) never match, so
+// migrate-env can never map a key onto them.
 func PresetForEnvVar(envVar string) (string, bool) {
+	if envVar == "" {
+		return "", false
+	}
 	for name, p := range Presets() {
-		if p.EnvVar == envVar {
+		if p.EnvVar != "" && p.EnvVar == envVar {
 			return name, true
 		}
 	}
 	return "", false
+}
+
+// PresetNames returns the preset names sorted, for stable error messages
+// and help text.
+func PresetNames() []string {
+	names := make([]string, 0, len(Presets()))
+	for name := range Presets() {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // CheckAuthFormat validates a --format template given to `keybroker add`

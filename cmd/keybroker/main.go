@@ -49,9 +49,11 @@ Usage:
   keybroker unlock                    Clear the lock; asks for the vault passphrase
   keybroker verify-audit [--show]     Check the audit log; --show prints the entries as a table
 
-Presets: openai, anthropic, github (read-only by default)
+Presets: openai, anthropic, github (read-only by default), openai-compatible (self-hosted; needs --upstream)
 Custom:  keybroker add myapi --upstream https://api.example.com --header Authorization \
            --format "Bearer {secret}" --verify-path /v1/models --allow "GET,POST:/v1/" --cap 500 --env MYAPI_KEY
+Self-hosted OpenAI-compatible server (LiteLLM, vLLM and similar):
+         keybroker add litellm --preset openai-compatible --upstream https://llm.example.com
 
 add checks the pasted key against the service's verify endpoint before saving
 it. Custom services must pass --verify-path (for example "/v1/models") or
@@ -212,6 +214,7 @@ func cmdAdd(args []string) error {
 	}
 	name := args[0]
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
+	preset := fs.String("preset", "", "start from this preset's rules while the service keeps its own name")
 	upstream := fs.String("upstream", "", "https://host of the real API")
 	header := fs.String("header", "", "header that carries the key")
 	format := fs.String("format", "", `header value template, e.g. "Bearer {secret}"`)
@@ -240,13 +243,25 @@ func cmdAdd(args []string) error {
 			return err
 		}
 	}
-	if _, isPreset := config.Presets()[name]; !isPreset && *verifyPath == "" && !*noVerify {
-		return errors.New("custom services need a way to check the key: pass --verify-path (for example \"/v1/models\") or --no-verify to save it unchecked. Nothing was saved.")
+	// Resolve which preset (if any) this service starts from. Every check
+	// below runs before getPaths, loadAll or any prompt, so a bad preset or a
+	// missing --upstream writes nothing under KEYBROKER_HOME.
+	presetName := ""
+	if *preset != "" {
+		if _, ok := config.Presets()[*preset]; !ok {
+			return fmt.Errorf("unknown preset %q; presets are: %s. Nothing was saved.", *preset, strings.Join(config.PresetNames(), ", "))
+		}
+		if _, isPreset := config.Presets()[name]; isPreset && name != *preset {
+			return fmt.Errorf("service name %q is the %q preset and cannot take --preset %s; presets are: %s. Name the service after your own server instead (for example \"litellm\"). Nothing was saved.", name, name, *preset, strings.Join(config.PresetNames(), ", "))
+		}
+		presetName = *preset
+	} else if _, ok := config.Presets()[name]; ok {
+		presetName = name
 	}
 
 	svc := config.Service{Name: name}
-	if preset, ok := config.Presets()[name]; ok {
-		svc = preset
+	if presetName != "" {
+		svc = config.Presets()[presetName]
 		svc.Name = name
 	}
 	if *upstream != "" {
@@ -275,6 +290,12 @@ func cmdAdd(args []string) error {
 	}
 	if *verifyPath != "" {
 		svc.VerifyPath = *verifyPath
+	}
+	if presetName == "" && *verifyPath == "" && !*noVerify {
+		return errors.New("custom services need a way to check the key: pass --verify-path (for example \"/v1/models\") or --no-verify to save it unchecked. Nothing was saved.")
+	}
+	if presetName != "" && svc.Upstream == "" {
+		return fmt.Errorf("the %q preset has no upstream of its own: your key belongs to your server, not to a default host. Pass --upstream https://<your server> (https, host only, no path). Nothing was saved.", presetName)
 	}
 
 	p, err := getPaths()
