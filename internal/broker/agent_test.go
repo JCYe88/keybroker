@@ -365,10 +365,32 @@ func TestDecoyWithAgentToken(t *testing.T) {
 	if len(entries) != 1 || entries[0].Decision != "decoy" {
 		t.Fatalf("entries = %+v, want exactly one decoy entry", entries)
 	}
-	// A decoy entry attributes the request to no agent: the decoy check runs
-	// before the agent is named, so the entry keeps the pre-KB-008 shape.
-	if entries[0].Agent != "" {
-		t.Errorf("decoy entry agent = %q, want empty (a decoy entry names no agent)", entries[0].Agent)
+	// The decoy check runs after the token match, so the entry names the
+	// agent whose valid token came with the decoy.
+	if entries[0].Agent != "pi" {
+		t.Errorf("decoy entry agent = %q, want pi (the valid token's agent)", entries[0].Agent)
+	}
+
+	// A decoy on its own fails the token match: the entry is a plain deny
+	// with no agent key.
+	h2 := newHarness(t, nil, nil)
+	lonelyDecoy := h2.addDecoy("old-env-file")
+	rec2 := h2.do("GET", "/s/openai/v1/models", map[string]string{"Authorization": "Bearer " + lonelyDecoy})
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("lone decoy: status %d body %s, want 401", rec2.Code, rec2.Body)
+	}
+	if h2.hits.Load() != 0 {
+		t.Fatalf("lone decoy: upstream hits = %d, want 0", h2.hits.Load())
+	}
+	entries2 := h2.auditEntries(t)
+	if len(entries2) != 1 || entries2[0].Decision != "decoy" {
+		t.Fatalf("lone decoy entries = %+v, want exactly one decoy entry", entries2)
+	}
+	if entries2[0].Agent != "" {
+		t.Errorf("lone decoy entry agent = %q, want empty", entries2[0].Agent)
+	}
+	if raw := readAuditFile(t, h2.audit); strings.Contains(raw, `"agent"`) {
+		t.Errorf("lone decoy line carries an agent key: %s", raw)
 	}
 }
 

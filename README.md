@@ -252,9 +252,10 @@ The `status` field means a different thing depending on the decision:
 `verify-audit --show` prints the verified entries with `AGENT`, `BROKER`
 and `UPSTREAM` columns so the two kinds of status never sit in one column.
 The `AGENT` column names the per-agent token a request used (`default` for
-the original token); entries written before a token matched, decoy entries,
-and logs written before per-agent tokens existed, show `-`. Each audit entry
-also carries an `agent` field with the same value, empty in those cases.
+the original token); entries written before a token matched (including a
+decoy sent on its own) and logs written before per-agent tokens existed
+show `-`. A decoy sent together with a valid token names that token's
+agent. Each audit entry also carries an `agent` field with the same value.
 Times print in your configured `timezone` (or the computer's zone).
 
 ```

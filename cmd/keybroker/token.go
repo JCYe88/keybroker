@@ -127,8 +127,8 @@ func checkTokenTarget(cfg *config.Config, service, agent string) (*config.Servic
 // not a flag. Flags after the positional ("--cap 5") are flags again; "--"
 // ends flag parsing and every argument after it is positional. A leading
 // flag (other than "--") is refused: the caller put a flag where the
-// service belongs, which Go's flag package would silently mis-parse.
-// hasPositional reports false when the first argument is a flag.
+// service belongs, which Go's flag package would silently mis-parse. ok is
+// false when the first argument is a flag.
 func splitTokenArgs(args []string) (positional, flags []string, ok bool) {
 	if len(args) > 0 && strings.HasPrefix(args[0], "-") && args[0] != "--" {
 		return nil, nil, false
