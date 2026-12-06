@@ -421,3 +421,150 @@ func TestSavedConfigWithoutTimezoneHasNoKey(t *testing.T) {
 		t.Errorf("reloaded Timezone = %q, want empty", loaded.Timezone)
 	}
 }
+
+// TestAgentValidate proves the per-agent token rules in Validate: the name
+// shape, uniqueness (revoked names included), the reserved "default" name,
+// the hash shape, the non-negative cap, RFC 3339 timestamps, and hash
+// uniqueness against the service default, other services and decoys.
+// Every collision case is the token-confusion attack: a shared hash would
+// let one token unlock two identities.
+func TestAgentValidate(t *testing.T) {
+	base := func() *Config {
+		c := New()
+		s := validService() // PhantomSHA256 is 64 a's
+		c.Services[s.Name] = s
+		return c
+	}
+	withAgent := func(c *Config, a AgentToken) *Config {
+		s := c.Services["openai"]
+		s.Agents = append(s.Agents, a)
+		return c
+	}
+	twoServices := func() *Config {
+		c := base()
+		g := validService()
+		g.Name = "github"
+		g.Upstream = "https://api.github.com"
+		c.Services[g.Name] = g
+		return c
+	}
+	dupAcrossServices := func() *Config {
+		good := AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}
+		c := withAgent(twoServices(), good)
+		g := c.Services["github"]
+		g.Agents = append(g.Agents, good) // same hash, different service
+		return c
+	}
+	dupWithDecoy := func() *Config {
+		good := AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}
+		c := withAgent(base(), good)
+		c.Decoys = []Decoy{{Label: "old-env-file", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}
+		return c
+	}
+	agentEqualsOtherServiceDefault := func() *Config {
+		// openai's agent hash equals github's default hash.
+		c := twoServices()
+		c.Services["github"].PhantomSHA256 = strings.Repeat("b", 64)
+		s := c.Services["openai"]
+		s.Agents = append(s.Agents, AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"})
+		return c
+	}
+	twoServicesShareDefault := func() *Config {
+		c := twoServices()
+		c.Services["github"].PhantomSHA256 = c.Services["openai"].PhantomSHA256
+		return c
+	}
+	revokedNameReuse := func() *Config {
+		revoked := AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z", Revoked: "2026-01-03T04:05:06Z"}
+		fresh := AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("c", 64), Created: "2026-01-02T03:04:05Z"}
+		return withAgent(withAgent(base(), revoked), fresh)
+	}
+	revokedDefault := func() *Config {
+		good := AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}
+		x := base()
+		x.Services["openai"].Revoked = "2026-01-03T04:05:06Z"
+		x.Services["openai"].Agents = append(x.Services["openai"].Agents, good)
+		return x
+	}
+
+	good := AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}
+	badRevoked := base()
+	badRevoked.Services["openai"].Revoked = "not-a-time"
+	badRevoked.Services["openai"].Agents = append(badRevoked.Services["openai"].Agents, good)
+
+	cases := []struct {
+		name string
+		cfg  *Config
+		ok   bool
+	}{
+		{name: "good agent", cfg: withAgent(base(), good), ok: true},
+		{name: "good agent with cap and revoked", cfg: withAgent(base(), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), DailyRequestCap: 10, Created: "2026-01-02T03:04:05Z", Revoked: "2026-01-03T04:05:06Z"}), ok: true},
+		{name: "zero cap means no agent cap", cfg: withAgent(base(), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}), ok: true},
+		{name: "service with revoked default", cfg: revokedDefault(), ok: true},
+		{name: "bad service revoked time", cfg: badRevoked},
+		{name: "bad name", cfg: withAgent(base(), AgentToken{Name: "Pi!", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"})},
+		{name: "duplicate name", cfg: withAgent(withAgent(base(), good), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("c", 64), Created: "2026-01-02T03:04:05Z"})},
+		{name: "duplicate name across a revoked entry", cfg: revokedNameReuse()},
+		{name: "default is reserved", cfg: withAgent(base(), AgentToken{Name: "default", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"})},
+		{name: "short hash", cfg: withAgent(base(), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 63), Created: "2026-01-02T03:04:05Z"})},
+		{name: "uppercase hash", cfg: withAgent(base(), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("B", 64), Created: "2026-01-02T03:04:05Z"})},
+		{name: "negative cap", cfg: withAgent(base(), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), DailyRequestCap: -1, Created: "2026-01-02T03:04:05Z"})},
+		{name: "bad created time", cfg: withAgent(base(), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "01/02/2026"})},
+		{name: "bad revoked time", cfg: withAgent(base(), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z", Revoked: "yesterday"})},
+		{name: "agent hash equals its service hash", cfg: withAgent(base(), AgentToken{Name: "pi", PhantomSHA256: strings.Repeat("a", 64), Created: "2026-01-02T03:04:05Z"})},
+		{name: "agent hash equals another service's agent hash", cfg: dupAcrossServices()},
+		{name: "agent hash equals a decoy hash", cfg: dupWithDecoy()},
+		{name: "agent hash equals another service's default hash", cfg: agentEqualsOtherServiceDefault()},
+		{name: "two services share a default hash", cfg: twoServicesShareDefault()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.cfg.Validate()
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("expected acceptance, got error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected rejection, got nil")
+			}
+		})
+	}
+}
+
+// TestConfigWithoutAgentsUnchanged proves the on-disk contract for configs
+// without per-agent tokens: a pre-KB-008 config loads, saves back
+// byte-identical, and gains no "agents" or "revoked" key.
+func TestConfigWithoutAgentsUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := New()
+	s := *validService()
+	c.Services[s.Name] = &s
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	first := mustRead(t, path)
+	for _, key := range []string{`"agents"`, `"revoked"`} {
+		if strings.Contains(string(first), key) {
+			t.Errorf("config.json contains a %s key:\n%s", key, first)
+		}
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Services["openai"].Agents) != 0 {
+		t.Error("reloaded service has agents, want none")
+	}
+	if loaded.Services["openai"].Revoked != "" {
+		t.Error("reloaded service has a revoked timestamp, want empty")
+	}
+	if err := loaded.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	second := mustRead(t, path)
+	if string(second) != string(first) {
+		t.Errorf("round-tripped config differs:\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+}

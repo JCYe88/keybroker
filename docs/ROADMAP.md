@@ -45,11 +45,11 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 - [x] Remaining ignored errors in the code either get handled or get a same-line reason (ANTI-SLOP.md section 8).
 - [x] Tests simulate a failing audit writer.
 
-### KB-007: Decoy tokens (status: todo)
-- [ ] `keybroker decoy create --label <where-planted>` prints a decoy `kb_` token once and stores its hash and label.
-- [ ] Any request with a decoy token is denied (401, same message as a bad token), audited as `decoy`, and prints a prominent alert to stderr with the label.
-- [ ] `keybroker decoy list` and `keybroker decoy remove <label>`.
-- [ ] Tests prove a decoy never reaches an upstream and always alerts.
+### KB-007: Decoy tokens (status: done)
+- [x] `keybroker decoy create --label <where-planted>` prints a decoy `kb_` token once and stores its hash and label.
+- [x] Any request with a decoy token is denied (401, same message as a bad token), audited as `decoy`, and prints a prominent alert to stderr with the label.
+- [x] `keybroker decoy list` and `keybroker decoy remove <label>`.
+- [x] Tests prove a decoy never reaches an upstream and always alerts.
 
 ### KB-008: Per-agent tokens (status: todo)
 - [ ] A service can have several named tokens (`keybroker token add <service> --agent pi --cap 2000`), each with its own optional daily cap.

@@ -114,12 +114,21 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A denied request answers its original deny status even when the deny
 	// entry fails to write (the entry failure trips the stop for later
 	// requests); the 503 applies to requests that would be allowed and forwarded.
+	//
+	// denyAuditReason, when set, replaces the audited reason while the
+	// client still sees the deny message: the revoked-token deny answers
+	// exactly what a random unknown token gets, but the log records why.
+	var denyAuditReason string
 	deny := func(status int, reason string) {
+		auditReason := reason
+		if denyAuditReason != "" {
+			auditReason = denyAuditReason
+		}
 		if decoyHit != nil {
 			// A decoy request gets exactly what a wrong token gets (same
 			// status and message), so the caller learns nothing new; the
 			// decoy decision and the alert go to the log and stderr only.
-			entry.Decision, entry.Reason, entry.Status = "decoy", fmt.Sprintf("decoy token used (label %q); %s", decoyHit.Label, reason), status
+			entry.Decision, entry.Reason, entry.Status = "decoy", fmt.Sprintf("decoy token used (label %q); %s", decoyHit.Label, auditReason), status
 			if err := b.log(entry); err != nil {
 				b.noteAuditFailure(err)
 			}
@@ -127,7 +136,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, status, reason)
 			return
 		}
-		entry.Decision, entry.Reason, entry.Status = "deny", reason, status
+		entry.Decision, entry.Reason, entry.Status = "deny", auditReason, status
 		if err := b.log(entry); err != nil {
 			b.noteAuditFailure(err)
 		}
@@ -157,16 +166,33 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusUnauthorized, "unknown service or bad token")
 		return
 	}
-	if !phantomMatches(presentedToken(r, svc), svc.PhantomSHA256) {
+	// Every token of the service (the default and each named agent) is
+	// compared here, constant-time, so the log can attribute the request
+	// to an agent. No match gets the same deny as an unknown service,
+	// unchanged: callers cannot probe names or token identities.
+	agent, revoked, matched := MatchToken(presentedToken(r, svc), svc)
+	if !matched {
 		// Same message as an unknown service, so callers cannot probe names.
 		deny(http.StatusUnauthorized, "unknown service or bad token")
 		return
 	}
+	// The token matched, so every entry from here names the agent, the
+	// "default" token included. A decoy mixed with a valid token logs the
+	// agent whose token came with it; a decoy on its own fails the match
+	// above and names no agent.
+	entry.Agent = agent
+	if revoked {
+		// A revoked token answers exactly what a random unknown token gets,
+		// so the caller learns nothing; the log records the real reason.
+		denyAuditReason = fmt.Sprintf("revoked token (agent %q)", agent)
+		deny(http.StatusUnauthorized, "unknown service or bad token")
+		return
+	}
 	// Defense in depth: no decoy request may ever reach the transport, and
-	// none may charge the daily cap. In practice a decoy already fails the
-	// phantom-token check above, and a request mixing a valid phantom in one
-	// header with a decoy in another passes that check on the phantom, so
-	// this check must run before allowed() and usage.Take to keep the decoy
+	// none may charge the daily cap. A decoy already fails the token-match
+	// check above on its own; a request mixing a valid agent token in one
+	// header with a decoy in another passes the token-match check, so this
+	// check must run before allowed() and usage.Take to keep the decoy
 	// request from consuming a cap slot.
 	if decoyHit != nil {
 		deny(http.StatusUnauthorized, "unknown service or bad token")
@@ -176,12 +202,30 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusForbidden, "blocked by policy: "+r.Method+" "+rest+" is not in this service's allow list")
 		return
 	}
-	okCap, err := b.usage.Take(name, svc.DailyRequestCap, b.now())
+	// The service cap counts every token of the service; the agent cap is
+	// the matched token's own cap (0 = none). The default token has no
+	// agent cap and no agent counter (empty agent string), so its usage
+	// shape in usage.json is exactly what it was before KB-008.
+	usageAgent, agentCap := "", 0
+	if agent != config.AgentNameDefault {
+		usageAgent = agent
+		for _, a := range svc.Agents {
+			if a.Name == agent {
+				agentCap = a.DailyRequestCap
+				break
+			}
+		}
+	}
+	refusal, err := b.usage.TakeBoth(name, svc.DailyRequestCap, usageAgent, agentCap, b.now())
 	if err != nil {
 		deny(http.StatusInternalServerError, "could not record usage")
 		return
 	}
-	if !okCap {
+	switch refusal {
+	case CapRefusedAgent:
+		deny(http.StatusTooManyRequests, "daily request cap reached for this agent")
+		return
+	case CapRefusedService:
 		deny(http.StatusTooManyRequests, "daily request cap reached for this service")
 		return
 	}

@@ -31,7 +31,7 @@ func showAuditLog(w io.Writer, path string, key []byte, loc *time.Location) erro
 		return fmt.Errorf("read audit log: %w", err)
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "SEQ\tTIME\tSERVICE\tMETHOD\tPATH\tDECISION\tBROKER\tUPSTREAM\tREASON")
+	fmt.Fprintln(tw, "SEQ\tTIME\tSERVICE\tAGENT\tMETHOD\tPATH\tDECISION\tBROKER\tUPSTREAM\tREASON")
 	n, err := audit.Walk(path, key, func(e audit.Entry) error {
 		fmt.Fprintln(tw, auditRow(e, loc))
 		return nil
@@ -56,10 +56,15 @@ func showAuditLog(w io.Writer, path string, key []byte, loc *time.Location) erro
 // "-". A status of 0 means no status was recorded and prints "-" in
 // whichever column applies.
 func auditRow(e audit.Entry, loc *time.Location) string {
+	agent := escapeAuditField(e.Agent)
+	if agent == "" {
+		agent = "-" // entries written before a token matched, or before KB-008
+	}
 	cells := []string{
 		strconv.FormatInt(e.Seq, 10),
 		formatAuditTime(e.Time, loc),
 		escapeAuditField(e.Service),
+		agent,
 		escapeAuditField(e.Method),
 		truncateEscaped(escapeAuditField(e.Path), 60),
 		escapeAuditField(e.Decision),
@@ -68,12 +73,12 @@ func auditRow(e audit.Entry, loc *time.Location) string {
 		"-",
 	}
 	if e.Decision == "allow" || e.Decision == "upstream" {
-		cells[7] = statusCell(e.Status)
+		cells[8] = statusCell(e.Status)
 	} else {
-		cells[6] = statusCell(e.Status)
+		cells[7] = statusCell(e.Status)
 	}
 	if e.Reason != "" {
-		cells[8] = escapeAuditField(e.Reason)
+		cells[9] = escapeAuditField(e.Reason)
 	}
 	return strings.Join(cells, "\t")
 }

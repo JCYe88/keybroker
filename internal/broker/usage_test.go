@@ -3,6 +3,8 @@ package broker
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -280,5 +282,119 @@ func TestResetsAt(t *testing.T) {
 func TestLoadUsageNilZoneFails(t *testing.T) {
 	if _, err := LoadUsage(filepath.Join(t.TempDir(), "usage.json"), nil); err == nil {
 		t.Fatal("expected an error for a nil zone")
+	}
+}
+
+// TestTakeBothCapsAtomic proves D3's counter contract: a request refused
+// by either cap moves neither counter, and under concurrent calls the two
+// caps are never exceeded. The atomicity test is the attack test for the
+// check-then-increment step: if the caps were checked and incremented
+// outside one lock, parallel requests could squeeze past a full cap.
+func TestTakeBothCapsAtomic(t *testing.T) {
+	la := mustLA(t)
+	now := laTime(t, 2026, time.December, 6, 12, 0, 0)
+
+	// Service refusal moves neither counter.
+	u := newUsage(t, la)
+	if refusal, err := u.TakeBoth("openai", 1, "pi", 5, now); err != nil || refusal != CapOK {
+		t.Fatalf("first take: refusal=%v err=%v", refusal, err)
+	}
+	if refusal, err := u.TakeBoth("openai", 1, "pi", 5, now); err != nil || refusal != CapRefusedService {
+		t.Fatalf("second take: refusal=%v err=%v, want CapRefusedService", refusal, err)
+	}
+	if got := u.countToday("openai/pi", now); got != 1 {
+		t.Errorf("agent count after service refusal = %d, want 1 (refused request must not move it)", got)
+	}
+
+	// Agent refusal moves neither counter.
+	u = newUsage(t, la)
+	if _, err := u.TakeBoth("openai", 0, "pi", 1, now); err != nil {
+		t.Fatal(err)
+	}
+	if refusal, err := u.TakeBoth("openai", 0, "pi", 1, now); err != nil || refusal != CapRefusedAgent {
+		t.Fatalf("agent cap take: refusal=%v err=%v, want CapRefusedAgent", refusal, err)
+	}
+	if got := u.countToday("openai", now); got != 1 {
+		t.Errorf("service count after agent refusal = %d, want 1", got)
+	}
+
+	// Concurrent calls: neither cap is ever exceeded.
+	u = newUsage(t, la)
+	const workers, perWorker = 8, 5
+	var refused int64
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < perWorker; j++ {
+				refusal, err := u.TakeBoth("openai", 10, "pi", 6, now)
+				if err != nil {
+					t.Error(err) // captured by wg; t.Error is safe from goroutines
+					return
+				}
+				if refusal != CapOK {
+					mu.Lock()
+					refused++
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	// The agent cap of 6 is the binding one: it accepts 6 of the 40 calls
+	// and refuses the rest, while the service count follows the accepts.
+	if got := u.countToday("openai", now); got != 6 {
+		t.Errorf("service count = %d, want exactly 6", got)
+	}
+	if got := u.countToday("openai/pi", now); got != 6 {
+		t.Errorf("agent count = %d, want exactly 6", got)
+	}
+	if refused != int64(workers*perWorker-6) {
+		t.Errorf("refusals = %d, want %d", refused, workers*perWorker-6)
+	}
+}
+
+// TestDefaultTokenChargesNoAgentKey proves the default token leaves
+// usage.json with service-only keys: neither a plain Take nor a broker
+// request carrying the default token writes a "<service>/<agent>" key, so
+// the on-disk shape for single-token services is exactly what it was
+// before KB-008.
+func TestDefaultTokenChargesNoAgentKey(t *testing.T) {
+	la := mustLA(t)
+	now := laTime(t, 2026, time.December, 6, 12, 0, 0)
+
+	// A plain Take charges only the service key.
+	u := newUsage(t, la)
+	if ok, err := u.Take("openai", 0, now); err != nil || !ok {
+		t.Fatalf("take: ok=%v err=%v", ok, err)
+	}
+	for key := range u.Counts {
+		if strings.Contains(key, "/") {
+			t.Errorf("Take wrote agent-style key %q; usage.json must stay service-only", key)
+		}
+	}
+
+	// A broker request with the default token must do the same: the usage
+	// file it writes holds no "/" key.
+	dir := t.TempDir()
+	path := dir + "/usage.json"
+	bu, err := LoadUsage(path, la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, nil, nil)
+	h.b.usage = bu
+	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != 200 {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+	for key := range bu.Counts {
+		if strings.Contains(key, "/") {
+			t.Errorf("default-token request wrote agent-style key %q", key)
+		}
+	}
+	if got := bu.countToday("openai", now); got == 0 {
+		t.Error("the default token did not charge the service counter")
 	}
 }

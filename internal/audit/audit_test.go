@@ -324,3 +324,60 @@ func newTestLog(t *testing.T, entries []Entry) string {
 	}
 	return path
 }
+
+// TestEntryAgentFieldPlacement pins the KB-008 field contract: with Agent
+// set, the JSON keys are seq, time, service, agent, method, path, decision,
+// reason, status, prev, mac in that order; with Agent empty, the "agent"
+// key is absent entirely (omitempty), so pre-KB-008 entries keep their
+// exact shape.
+func TestEntryAgentFieldPlacement(t *testing.T) {
+	withAgent := Entry{
+		Seq: 1, Time: "2026-01-02T03:04:05Z", Service: "openai", Agent: "pi",
+		Method: "GET", Path: "/v1/models", Decision: "deny", Reason: "blocked", Status: 403,
+		Prev: "aabb", MAC: "ccdd",
+	}
+	raw, err := json.Marshal(withAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"seq", "time", "service", "agent", "method", "path", "decision", "reason", "status", "prev", "mac"}
+	if got := jsonKeyOrder(t, raw); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("JSON key order = %v, want %v", got, want)
+	}
+
+	withoutAgent := withAgent
+	withoutAgent.Agent = ""
+	raw, err = json.Marshal(withoutAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"seq", "time", "service", "method", "path", "decision", "reason", "status", "prev", "mac"}
+	if got := jsonKeyOrder(t, raw); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("empty-agent JSON key order = %v, want %v (no agent key)", got, want)
+	}
+	if strings.Contains(string(raw), `"agent"`) {
+		t.Errorf("empty agent must omit the key: %s", raw)
+	}
+}
+
+// jsonKeyOrder returns the JSON object's key names in document order.
+func jsonKeyOrder(t *testing.T, raw []byte) []string {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("not a JSON object: %v %v", tok, err)
+	}
+	var keys []string
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key.(string))
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return keys
+}

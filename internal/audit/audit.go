@@ -23,12 +23,18 @@ const genesis = "genesis"
 
 // Entry is one logged decision. Query strings and bodies are never logged.
 type Entry struct {
-	Seq      int64  `json:"seq"`
-	Time     string `json:"time"`
-	Service  string `json:"service"`
+	Seq     int64  `json:"seq"`
+	Time    string `json:"time"`
+	Service string `json:"service"`
+	// Agent names which per-agent token matched the request (KB-008). It
+	// is empty on entries written before a token matched (bad Host, Origin,
+	// path, unknown service, bad token) and on logs written before KB-008,
+	// so the key is omitted entirely when empty (omitempty). The field
+	// never carries a token, only the agent name from the config.
+	Agent    string `json:"agent,omitempty"`
 	Method   string `json:"method"`
 	Path     string `json:"path"`
-	Decision string `json:"decision"` // "allow" or "deny"
+	Decision string `json:"decision"` // "allow", "deny" or "decoy"
 	Reason   string `json:"reason,omitempty"`
 	Status   int    `json:"status,omitempty"`
 	Prev     string `json:"prev"`

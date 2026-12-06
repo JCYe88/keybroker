@@ -42,6 +42,8 @@ Usage:
   keybroker decoy create --label <t>  Plant a decoy token; prints it once, stores only its hash
   keybroker decoy list                Show decoy labels and creation dates
   keybroker decoy remove <label>      Delete a decoy
+  keybroker token add <service>       Mint a named per-agent token; --agent <name> [--cap N]
+  keybroker token revoke <service>    Disable one token; --agent <name> (default = original token)
   keybroker run                       Start the local broker (asks for the passphrase)
   keybroker verify-audit [--show]     Check the audit log; --show prints the entries as a table
 
@@ -78,6 +80,8 @@ func main() {
 		err = cmdRemove(os.Args[2:])
 	case "decoy":
 		err = cmdDecoy(os.Args[2:])
+	case "token":
+		err = cmdToken(os.Args[2:])
 	case "run":
 		err = cmdRun()
 	case "verify-audit":
@@ -340,7 +344,7 @@ func printPhantom(cfg *config.Config, s *config.Service, token string) {
 	fmt.Println("Give your agent this phantom token instead (shown once, it only works through this broker):")
 	envName := s.EnvVar
 	if envName == "" {
-		envName = strings.ToUpper(strings.ReplaceAll(s.Name, "-", "_")) + "_API_KEY"
+		envName = upperEnvName(s.Name)
 	}
 	fmt.Printf("\n  %s=%s\n", envName, token)
 	if s.BaseURLEnv != "" {
@@ -442,6 +446,12 @@ func cmdList() error {
 	if err != nil {
 		return err
 	}
+	return listServices(os.Stdout, p)
+}
+
+// listServices prints the service table to w. It is a plain function over
+// its paths and writer so tests can pin KEYBROKER_HOME and capture output.
+func listServices(w io.Writer, p paths) error {
 	cfg, err := config.Load(p.config)
 	if err != nil {
 		return err
@@ -456,10 +466,10 @@ func cmdList() error {
 		return err
 	}
 	if line := capsResetLine(cfg, now, u.ResetsAt(now)); line != "" {
-		fmt.Println(line)
+		fmt.Fprintln(w, line)
 	}
 	if len(cfg.Services) == 0 {
-		fmt.Println("No services yet. Try `keybroker add openai`.")
+		fmt.Fprintln(w, "No services yet. Try `keybroker add openai`.")
 		return nil
 	}
 	for _, n := range cfg.Names() {
@@ -468,13 +478,43 @@ func cmdList() error {
 		if s.DailyRequestCap > 0 {
 			capS = strconv.Itoa(s.DailyRequestCap) + "/day"
 		}
-		fmt.Printf("%s\n  upstream: %s (key pinned to this host)\n  local:    %s\n  usage:    %d today, %s\n  allow:\n",
+		fmt.Fprintf(w, "%s\n  upstream: %s (key pinned to this host)\n  local:    %s\n  usage:    %d today, %s\n  allow:\n",
 			n, s.Upstream, cfg.BaseURL(s), u.Today(n, now), capS)
 		for _, r := range s.Allow {
-			fmt.Printf("    %s %s*\n", strings.Join(r.Methods, ","), r.PathPrefix)
+			fmt.Fprintf(w, "    %s %s*\n", strings.Join(r.Methods, ","), r.PathPrefix)
+		}
+		if len(s.Agents) > 0 {
+			fmt.Fprint(w, "  tokens:\n")
+			// The default token always prints first. It carries the service
+			// cap, never an agent cap of its own.
+			defaultLine := fmt.Sprintf("    default\t%d today, service cap only", u.Today(n, now))
+			if s.Revoked != "" {
+				defaultLine += ", revoked " + revokedDate(s.Revoked)
+			}
+			fmt.Fprintln(w, defaultLine)
+			for _, a := range s.Agents {
+				fmt.Fprint(w, agentTokenLine(n, a, u, now))
+			}
 		}
 	}
 	return nil
+}
+
+// agentTokenLine renders one per-token line for `list`: the agent name,
+// today's count, the cap that governs it, and the revoked date when the
+// token is disabled. A revoked token's count still prints: the running
+// broker may have charged it before the restart that applies the revoke.
+func agentTokenLine(service string, a config.AgentToken, u *broker.Usage, now time.Time) string {
+	line := fmt.Sprintf("    %s\t%d today, ", a.Name, u.TodayAgent(service, a.Name, now))
+	if a.DailyRequestCap > 0 {
+		line += strconv.Itoa(a.DailyRequestCap) + "/day"
+	} else {
+		line += "service cap only"
+	}
+	if a.Revoked != "" {
+		line += ", revoked " + revokedDate(a.Revoked)
+	}
+	return line + "\n"
 }
 
 // capsResetLine is the `list` header line telling the user when daily caps
