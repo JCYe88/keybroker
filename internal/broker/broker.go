@@ -151,16 +151,6 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log the allow decision BEFORE contacting the upstream: a request whose
-	// entry cannot be written must never send the real key, or a full disk
-	// would let unlimited unlogged calls through.
-	entry.Decision = "allow"
-	if err := b.log(entry); err != nil {
-		b.noteAuditFailure(err)
-		writeError(w, http.StatusServiceUnavailable, auditUnavailable)
-		return
-	}
-
 	target := svc.Upstream + rest
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
@@ -189,10 +179,21 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.Header.Del(svc.AuthHeader)
 	out.Header.Set(svc.AuthHeader, strings.Replace(svc.AuthFormat, "{secret}", secret, 1))
 
+	// Log the allow decision BEFORE contacting the upstream: a request whose
+	// entry cannot be written must never send the real key, or a full disk
+	// would let unlimited unlogged calls through. This sits after the request
+	// is built so a request that fails to build logs only a deny.
+	entry.Decision = "allow"
+	if err := b.log(entry); err != nil {
+		b.noteAuditFailure(err)
+		writeError(w, http.StatusServiceUnavailable, auditUnavailable)
+		return
+	}
+
 	resp, err := b.transport.RoundTrip(out)
 	if err != nil {
-		// The call went upstream but got no answer: record it as an upstream
-		// entry, not a deny, so the log matches what actually happened.
+		// The upstream call failed (DNS, dial, TLS or no response): record it
+		// as an upstream entry, not a deny, so the log matches what happened.
 		upstream := entry
 		upstream.Decision = "upstream"
 		upstream.Status, upstream.Reason = http.StatusBadGateway, "upstream request failed"
