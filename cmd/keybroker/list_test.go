@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"keybroker/internal/broker"
 	"keybroker/internal/config"
 )
 
@@ -19,6 +20,17 @@ func capsConfig(capN int) *config.Config {
 	return c
 }
 
+// resetTime computes the next local midnight the way cmdList does, through
+// broker.Usage.ResetsAt.
+func resetTime(t *testing.T, loc *time.Location, now time.Time) time.Time {
+	t.Helper()
+	u, err := broker.LoadUsage(filepath.Join(t.TempDir(), "usage.json"), loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.ResetsAt(now)
+}
+
 // TestCapsResetLineNamedZone checks the D5 line when config.timezone is set.
 func TestCapsResetLineNamedZone(t *testing.T) {
 	la, err := time.LoadLocation("America/Los_Angeles")
@@ -29,7 +41,7 @@ func TestCapsResetLineNamedZone(t *testing.T) {
 	now := time.Date(2026, 12, 6, 17, 48, 0, 0, la)
 	c := capsConfig(2)
 	c.Timezone = "America/Los_Angeles"
-	got := capsResetLine(c, la, now)
+	got := capsResetLine(c, now, resetTime(t, la, now))
 	want := "Daily caps reset at 00:00 America/Los_Angeles (in 6h 12m)."
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -41,7 +53,7 @@ func TestCapsResetLineNamedZone(t *testing.T) {
 func TestCapsResetLineEmptyTimezone(t *testing.T) {
 	now := time.Date(2026, 12, 6, 17, 48, 0, 0, fixedPST)
 	c := capsConfig(2) // Timezone empty
-	got := capsResetLine(c, fixedPST, now)
+	got := capsResetLine(c, now, resetTime(t, fixedPST, now))
 	want := "Daily caps reset at 00:00 this computer's time (PST, in 6h 12m)."
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -51,11 +63,12 @@ func TestCapsResetLineEmptyTimezone(t *testing.T) {
 // TestCapsResetLineNoCap proves nothing prints when no service has a cap.
 func TestCapsResetLineNoCap(t *testing.T) {
 	now := time.Date(2026, 12, 6, 9, 48, 0, 0, fixedPST)
-	if got := capsResetLine(capsConfig(0), fixedPST, now); got != "" {
+	reset := resetTime(t, fixedPST, now)
+	if got := capsResetLine(capsConfig(0), now, reset); got != "" {
 		t.Errorf("no-cap config: got %q, want empty", got)
 	}
 	c := config.New() // no services at all
-	if got := capsResetLine(c, fixedPST, now); got != "" {
+	if got := capsResetLine(c, now, reset); got != "" {
 		t.Errorf("no-services config: got %q, want empty", got)
 	}
 }

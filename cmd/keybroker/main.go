@@ -445,12 +445,12 @@ func cmdList() error {
 		return err
 	}
 	now := time.Now()
-	if line := capsResetLine(cfg, loc, now); line != "" {
-		fmt.Println(line)
-	}
 	u, err := broker.LoadUsage(p.usage, loc)
 	if err != nil {
 		return err
+	}
+	if line := capsResetLine(cfg, now, u.ResetsAt(now)); line != "" {
+		fmt.Println(line)
 	}
 	if len(cfg.Services) == 0 {
 		fmt.Println("No services yet. Try `keybroker add openai`.")
@@ -472,10 +472,10 @@ func cmdList() error {
 }
 
 // capsResetLine is the `list` header line telling the user when daily caps
-// reset and the countdown to the reset. It returns "" when no service has a
-// daily cap, so nothing prints for configurations that have no caps to reset.
-// Pure function of its arguments so tests can pin `now`.
-func capsResetLine(cfg *config.Config, loc *time.Location, now time.Time) string {
+// reset and the countdown from now to the reset. It returns "" when no
+// service has a daily cap, so nothing prints for configurations that have no
+// caps to reset. Pure function of its arguments so tests can pin the clock.
+func capsResetLine(cfg *config.Config, now, resetAt time.Time) string {
 	hasCap := false
 	for _, s := range cfg.Services {
 		if s.DailyRequestCap > 0 {
@@ -486,21 +486,13 @@ func capsResetLine(cfg *config.Config, loc *time.Location, now time.Time) string
 	if !hasCap {
 		return ""
 	}
-	d := time.Duration(nextLocalMidnight(loc, now).Sub(now))
+	d := resetAt.Sub(now)
 	hours := int(d.Hours())
 	minutes := int(d.Minutes()) - hours*60
 	if cfg.Timezone == "" {
-		return fmt.Sprintf("Daily caps reset at 00:00 this computer's time (%s, in %dh %dm).", now.In(loc).Format("MST"), hours, minutes)
+		return fmt.Sprintf("Daily caps reset at 00:00 this computer's time (%s, in %dh %dm).", resetAt.Format("MST"), hours, minutes)
 	}
 	return fmt.Sprintf("Daily caps reset at 00:00 %s (in %dh %dm).", cfg.Timezone, hours, minutes)
-}
-
-// nextLocalMidnight computes the next 00:00 in loc, mirroring
-// broker.Usage.ResetsAt without needing a Usage instance (list reads config
-// and usage separately).
-func nextLocalMidnight(loc *time.Location, now time.Time) time.Time {
-	y, m, d := now.In(loc).Date()
-	return time.Date(y, m, d+1, 0, 0, 0, 0, loc)
 }
 
 func cmdEnv() error {
