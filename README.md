@@ -79,6 +79,12 @@ shows the detected host and the `add --upstream` command to use, for example:
 ./keybroker add openai --upstream https://api.eigansys.com
 ```
 
+If your `.env` defines the same key more than once (for example `OPENAI_API_KEY`
+on two lines) and at least one definition holds a real value, `migrate-env`
+skips that key and leaves every line unchanged. keybroker cannot know which
+value your app reads, so moving the key would leave the real one readable in
+the file. Delete the duplicates, keep one line, then run `migrate-env` again.
+
 ### Custom APIs
 
 ```bash

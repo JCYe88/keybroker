@@ -262,6 +262,144 @@ func TestPlanMigrate(t *testing.T) {
 				{key: "ANTHROPIC_API_KEY", wantInMsg: []string{"proxy.example"}},
 			},
 		},
+		{
+			name:    "same key twice with different values skips",
+			file:    ".env",
+			content: "OPENAI_API_KEY=sk-EXAMPLE-0001\nOPENAI_API_KEY=sk-EXAMPLE-0002\n",
+			wantSkip: []struct {
+				key       string
+				wantInMsg []string
+				notInMsg  []string
+			}{
+				{
+					key:       "OPENAI_API_KEY",
+					wantInMsg: []string{"OPENAI_API_KEY", "defined 2 times", "lines 1 and 2", "still in .env", "Keep one line"},
+					notInMsg:  []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+				},
+			},
+		},
+		{
+			name:    "same key twice with the same value skips",
+			file:    ".env",
+			content: "OPENAI_API_KEY=sk-EXAMPLE-0001\nOPENAI_API_KEY=sk-EXAMPLE-0001\n",
+			wantSkip: []struct {
+				key       string
+				wantInMsg []string
+				notInMsg  []string
+			}{
+				{
+					key:       "OPENAI_API_KEY",
+					wantInMsg: []string{"OPENAI_API_KEY", "defined 2 times", "lines 1 and 2"},
+					notInMsg:  []string{"sk-EXAMPLE-0001"},
+				},
+			},
+		},
+		{
+			name: "export line, comment and plain line skip with both definition lines",
+			file: ".env",
+			content: "export OPENAI_API_KEY=sk-EXAMPLE-0001\n# a comment\n" +
+				"OPENAI_API_KEY=sk-EXAMPLE-0002\n",
+			wantSkip: []struct {
+				key       string
+				wantInMsg []string
+				notInMsg  []string
+			}{
+				{
+					key:       "OPENAI_API_KEY",
+					wantInMsg: []string{"OPENAI_API_KEY", "defined 2 times", "lines 1 and 3"},
+					notInMsg:  []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002", "comment"},
+				},
+			},
+		},
+		{
+			name:    "empty definition plus a real one skips",
+			file:    ".env",
+			content: "OPENAI_API_KEY=\nOPENAI_API_KEY=sk-EXAMPLE-0001\n",
+			wantSkip: []struct {
+				key       string
+				wantInMsg []string
+				notInMsg  []string
+			}{
+				{
+					key:       "OPENAI_API_KEY",
+					wantInMsg: []string{"OPENAI_API_KEY", "defined 2 times", "lines 1 and 2"},
+					notInMsg:  []string{"sk-EXAMPLE-0001"},
+				},
+			},
+		},
+		{
+			name:    "phantom definition plus a real one skips",
+			file:    ".env",
+			content: "OPENAI_API_KEY=kb_EXAMPLE\nOPENAI_API_KEY=sk-EXAMPLE-0001\n",
+			wantSkip: []struct {
+				key       string
+				wantInMsg []string
+				notInMsg  []string
+			}{
+				{
+					key:       "OPENAI_API_KEY",
+					wantInMsg: []string{"OPENAI_API_KEY", "defined 2 times", "lines 1 and 2"},
+					notInMsg:  []string{"sk-EXAMPLE-0001", "kb_EXAMPLE"},
+				},
+			},
+		},
+		{
+			name: "three definitions skip and name all three lines",
+			file: ".env",
+			content: "OPENAI_API_KEY=sk-EXAMPLE-0001\nOPENAI_API_KEY=sk-EXAMPLE-0002\n" +
+				"OPENAI_API_KEY=sk-EXAMPLE-0001\n",
+			wantSkip: []struct {
+				key       string
+				wantInMsg []string
+				notInMsg  []string
+			}{
+				{
+					key:       "OPENAI_API_KEY",
+					wantInMsg: []string{"OPENAI_API_KEY", "defined 3 times", "lines 1, 2 and 3"},
+					notInMsg:  []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+				},
+			},
+		},
+		{
+			name: "duplicated key with a custom base URL gets one skip",
+			file: ".env",
+			content: "OPENAI_API_KEY=sk-EXAMPLE-0001\nOPENAI_API_KEY=sk-EXAMPLE-0002\n" +
+				"OPENAI_BASE_URL=https://proxy.example/v1\n",
+			wantSkip: []struct {
+				key       string
+				wantInMsg []string
+				notInMsg  []string
+			}{
+				{
+					key:       "OPENAI_API_KEY",
+					wantInMsg: []string{"OPENAI_API_KEY", "defined 2 times", "lines 1 and 2"},
+					notInMsg:  []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002", "proxy.example"},
+				},
+			},
+		},
+		{
+			name: "duplicated openai skips while anthropic moves",
+			file: ".env",
+			content: "OPENAI_API_KEY=sk-EXAMPLE-0001\nANTHROPIC_API_KEY=sk-EXAMPLE-0002\n" +
+				"OPENAI_API_KEY=sk-EXAMPLE-0002\n",
+			wantMove: []string{"ANTHROPIC_API_KEY"},
+			wantSkip: []struct {
+				key       string
+				wantInMsg []string
+				notInMsg  []string
+			}{
+				{
+					key:       "OPENAI_API_KEY",
+					wantInMsg: []string{"OPENAI_API_KEY", "defined 2 times", "lines 1 and 3"},
+					notInMsg:  []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+				},
+			},
+		},
+		{
+			name:    "two phantom definitions only produce no move and no skip",
+			file:    ".env",
+			content: "OPENAI_API_KEY=kb_EXAMPLE\nOPENAI_API_KEY=kb_EXAMPLE\n",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -294,6 +432,139 @@ func TestPlanMigrate(t *testing.T) {
 					if strings.Contains(got.Reason, sub) {
 						t.Errorf("skip %d message %q must not contain %q", i, got.Reason, sub)
 					}
+				}
+			}
+		})
+	}
+}
+
+// TestPlanMigrateNeverMovesDuplicatedKey proves the KB-014 check blocks its
+// attack: after planMigrate and applyMigratePlan with a token for every
+// planned move, every real value from the input is still readable in the
+// file and no line of a duplicated key carries a phantom token. Without the
+// check, envfile.Set would rewrite only the first line of a duplicated key
+// and migrate-env would report a key it never fully removed.
+func TestPlanMigrateNeverMovesDuplicatedKey(t *testing.T) {
+	cases := []struct {
+		name      string
+		content   string
+		dupKey    string
+		dupValues []string // every real value that must survive unchanged
+		moveKey   string   // a non-duplicated key that still moves, or ""
+		moveValue string
+		moveToken string
+		// wantUntouched lists raw lines that must appear in the output
+		// exactly as they were in the input.
+		wantUntouched []string
+	}{
+		{
+			name:      "duplicated key with different values stays untouched",
+			content:   "OPENAI_API_KEY=sk-EXAMPLE-0001\nOPENAI_API_KEY=sk-EXAMPLE-0002\n",
+			dupKey:    "OPENAI_API_KEY",
+			dupValues: []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+		},
+		{
+			name:      "duplicated key with the same value stays untouched",
+			content:   "OPENAI_API_KEY=sk-EXAMPLE-0001\nOPENAI_API_KEY=sk-EXAMPLE-0001\n",
+			dupKey:    "OPENAI_API_KEY",
+			dupValues: []string{"sk-EXAMPLE-0001"},
+		},
+		{
+			name:      "export, comment and plain definition stay untouched",
+			content:   "export OPENAI_API_KEY=sk-EXAMPLE-0001\n# a comment\nOPENAI_API_KEY=sk-EXAMPLE-0002\n",
+			dupKey:    "OPENAI_API_KEY",
+			dupValues: []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+		},
+		{
+			name:      "empty plus real definition stays untouched",
+			content:   "OPENAI_API_KEY=\nOPENAI_API_KEY=sk-EXAMPLE-0001\n",
+			dupKey:    "OPENAI_API_KEY",
+			dupValues: []string{"sk-EXAMPLE-0001"},
+		},
+		{
+			name:      "phantom plus real definition stays untouched",
+			content:   "OPENAI_API_KEY=kb_EXAMPLE\nOPENAI_API_KEY=sk-EXAMPLE-0001\n",
+			dupKey:    "OPENAI_API_KEY",
+			dupValues: []string{"sk-EXAMPLE-0001"},
+		},
+		{
+			name:      "three definitions stay untouched",
+			content:   "OPENAI_API_KEY=sk-EXAMPLE-0001\nOPENAI_API_KEY=sk-EXAMPLE-0002\nOPENAI_API_KEY=sk-EXAMPLE-0001\n",
+			dupKey:    "OPENAI_API_KEY",
+			dupValues: []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+		},
+		{
+			name: "duplicated key with custom base URL: key and base URL lines stay untouched",
+			content: "OPENAI_API_KEY=sk-EXAMPLE-0001\nOPENAI_API_KEY=sk-EXAMPLE-0002\n" +
+				"OPENAI_BASE_URL=https://proxy.example/v1\n",
+			dupKey:        "OPENAI_API_KEY",
+			dupValues:     []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+			wantUntouched: []string{"OPENAI_BASE_URL=https://proxy.example/v1"},
+		},
+		{
+			name: "duplicated openai skips while anthropic moves",
+			content: "OPENAI_API_KEY=sk-EXAMPLE-0001\nANTHROPIC_API_KEY=sk-EXAMPLE-0002\n" +
+				"OPENAI_API_KEY=sk-EXAMPLE-0002\n",
+			dupKey:    "OPENAI_API_KEY",
+			dupValues: []string{"sk-EXAMPLE-0001", "sk-EXAMPLE-0002"},
+			moveKey:   "ANTHROPIC_API_KEY",
+			moveValue: "sk-EXAMPLE-0002",
+			moveToken: "kb_EXAMPLE_anthropic",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := envfile.Parse(tc.content)
+			plan := planMigrate(".env", lines)
+
+			for _, m := range plan.Moves {
+				if m.Key == tc.dupKey {
+					t.Fatalf("planned a move for duplicated key %s", tc.dupKey)
+				}
+			}
+			skips := 0
+			for _, s := range plan.Skips {
+				if s.Key == tc.dupKey {
+					skips++
+				}
+			}
+			if skips != 1 {
+				t.Fatalf("got %d skips for %s, want 1 (skips: %v)", skips, tc.dupKey, plan.Skips)
+			}
+
+			tokens := map[string]string{}
+			if tc.moveKey != "" {
+				tokens["anthropic"] = tc.moveToken
+			}
+			out := envfile.Render(applyMigratePlan(lines, plan.Moves, tokens, nil))
+
+			for _, v := range tc.dupValues {
+				if !strings.Contains(out, tc.dupKey+"="+v) {
+					t.Errorf("value %q of duplicated key %s is gone from output:\n%s", v, tc.dupKey, out)
+				}
+			}
+			for _, raw := range tc.wantUntouched {
+				if !strings.Contains(out, raw) {
+					t.Errorf("line %q should be untouched but is missing from output:\n%s", raw, out)
+				}
+			}
+			for _, l := range envfile.Parse(out) {
+				if l.Key != tc.dupKey || !strings.Contains(l.Value, "kb_") {
+					continue
+				}
+				// A phantom value the file already held (input had a
+				// kb_EXAMPLE definition) is unchanged, not injected.
+				if strings.Contains(tc.content, l.Value) {
+					continue
+				}
+				t.Errorf("line %q of duplicated key %s carries a phantom token", l.Raw, tc.dupKey)
+			}
+			if tc.moveKey != "" {
+				if !strings.Contains(out, tc.moveKey+"="+tc.moveToken) {
+					t.Errorf("moved key line %q missing from output:\n%s", tc.moveKey+"="+tc.moveToken, out)
+				}
+				if strings.Contains(out, tc.moveKey+"="+tc.moveValue) {
+					t.Errorf("moved key %s still holds its real value", tc.moveKey)
 				}
 			}
 		})

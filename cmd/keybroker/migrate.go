@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"keybroker/internal/broker"
@@ -43,16 +44,28 @@ type migratePlan struct {
 // points that variable at the preset's own upstream host. Any other base URL
 // means the app is configured to talk to a different server, so moving the
 // key would pin it to the wrong upstream. planMigrate skips those keys
-// instead: an unrecognised base URL fails closed. file is the path the user
-// gave, used only in skip messages.
+// instead: an unrecognised base URL fails closed. A key defined more than
+// once with a real value is skipped too (see duplicateKeySkipReason). Each
+// key appears at most once across Moves and Skips, ordered by the line where
+// its first real definition sits. file is the path the user gave, used only
+// in skip messages.
 func planMigrate(file string, lines []envfile.Line) migratePlan {
 	var plan migratePlan
+	seen := map[string]bool{}
 	for _, l := range lines {
 		if l.Key == "" || l.Value == "" || broker.IsPhantom(l.Value) {
 			continue
 		}
 		preset, ok := config.PresetForEnvVar(l.Key)
 		if !ok {
+			continue
+		}
+		if seen[l.Key] {
+			continue
+		}
+		seen[l.Key] = true
+		if reason := duplicateKeySkipReason(l.Key, file, lines); reason != "" {
+			plan.Skips = append(plan.Skips, plannedSkip{Key: l.Key, Reason: reason})
 			continue
 		}
 		p := config.Presets()[preset]
@@ -71,6 +84,48 @@ func planMigrate(file string, lines []envfile.Line) migratePlan {
 		plan.Moves = append(plan.Moves, plannedMove{Key: l.Key, Preset: preset, Value: l.Value, RewritesBaseURL: rewrite})
 	}
 	return plan
+}
+
+// duplicateKeySkipReason checks how many times a preset key variable is
+// defined in the file. It returns a printable reason when the variable is
+// defined two or more times and at least one definition holds a real key
+// (neither empty nor a phantom token); otherwise it returns "".
+//
+// This defends against leaving a real key readable in the .env file while
+// migrate-env reports the key as moved. envfile.Set rewrites only the first
+// matching line, so a duplicated key would keep its real value on later
+// lines. With more than one definition keybroker cannot know which value the
+// app reads, so the key fails closed and stays untouched.
+//
+// Every line that defines the variable counts, whatever the value: empty
+// values, phantom tokens, export prefixes and comments shift the line
+// numbers but not the definition count. The reason names the variable, the
+// count, the 1-based line numbers and the file, and never echoes any value
+// from the file.
+func duplicateKeySkipReason(key, file string, lines []envfile.Line) string {
+	defs := 0
+	hasReal := false
+	var lineNums []int
+	for i, l := range lines {
+		if l.Key != key {
+			continue
+		}
+		defs++
+		lineNums = append(lineNums, i+1)
+		if l.Value != "" && !broker.IsPhantom(l.Value) {
+			hasReal = true
+		}
+	}
+	if defs < 2 || !hasReal {
+		return ""
+	}
+	nums := make([]string, len(lineNums))
+	for i, n := range lineNums {
+		nums[i] = strconv.Itoa(n)
+	}
+	where := "lines " + strings.Join(nums[:len(nums)-1], ", ") + " and " + nums[len(nums)-1]
+	return fmt.Sprintf("%s is defined %d times (%s), so keybroker cannot tell which value your app reads. The key is still in %s. Keep one line, then run migrate-env again.",
+		key, defs, where, file)
 }
 
 // baseURLSkipReason checks the preset's base-URL variable in the file. It
