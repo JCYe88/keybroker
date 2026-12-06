@@ -44,7 +44,7 @@ Changes to these need a "Security impact" section in the pull request that names
 
 * `internal/vault/` (all files)
 * `internal/audit/` (all files)
-* `internal/broker/broker.go`, `phantom.go`, `redact.go`, `usage.go`
+* `internal/broker/broker.go`, `phantom.go`, `redact.go`, `usage.go`, `verify.go`
 * `internal/config/config.go` (`Validate` functions and presets)
 * `internal/fsutil/`, `internal/prompt/`
 

@@ -37,6 +37,9 @@ type Service struct {
 	EnvVar          string `json:"env_var,omitempty"`
 	BaseURLEnv      string `json:"base_url_env,omitempty"`
 	BaseURLSuffix   string `json:"base_url_suffix,omitempty"`
+	// VerifyPath is the endpoint `add` checks a pasted key against, e.g.
+	// "/v1/models". It is runtime-only and must never reach config.json.
+	VerifyPath string `json:"-"`
 }
 
 // Config is the on-disk configuration.
@@ -69,6 +72,7 @@ func Presets() map[string]Service {
 			EnvVar:          "OPENAI_API_KEY",
 			BaseURLEnv:      "OPENAI_BASE_URL",
 			BaseURLSuffix:   "/v1",
+			VerifyPath:      "/v1/models",
 		},
 		"anthropic": {
 			Upstream:        "https://api.anthropic.com",
@@ -78,6 +82,7 @@ func Presets() map[string]Service {
 			DailyRequestCap: 1000,
 			EnvVar:          "ANTHROPIC_API_KEY",
 			BaseURLEnv:      "ANTHROPIC_BASE_URL",
+			VerifyPath:      "/v1/models",
 		},
 		"github": {
 			Upstream:        "https://api.github.com",
@@ -86,6 +91,7 @@ func Presets() map[string]Service {
 			Allow:           []Rule{{Methods: []string{"GET", "HEAD"}, PathPrefix: "/"}},
 			DailyRequestCap: 2000,
 			EnvVar:          "GITHUB_TOKEN",
+			VerifyPath:      "/rate_limit",
 		},
 	}
 }
@@ -132,6 +138,59 @@ var errBadAuthFormat = errors.New(`--format must contain {secret} exactly once a
 // tokenRunRE matches a run of 20 or more key-shaped characters, the shape of
 // most provider API keys and phantom tokens.
 var tokenRunRE = regexp.MustCompile(`[A-Za-z0-9_.+/=-]{20,}`)
+
+// CheckVerifyPath validates a verify path given to `keybroker add` with
+// --verify-path before any request is built.
+//
+// It accepts a path that starts with exactly one "/", is at most 256 bytes,
+// contains only the characters A-Z a-z 0-9 / . _ ~ -, has no "." or ".."
+// segment, and has no empty segment except possibly a trailing one. It
+// refuses everything else, including "//host/x", absolute URLs such as
+// "http://...", queries ("?"), fragments ("#"), backslashes, spaces and
+// control bytes.
+//
+// Threat: a crafted path must not change the host of the verify request or
+// reach a different resource than intended. A value like "//evil.example/x"
+// or "http://evil.example/" would send the key to an attacker's server, and
+// a dot segment could reach an admin endpoint instead of the verify path.
+//
+// The returned error never quotes p: the value could hold a key the user
+// pasted into the flag by mistake.
+func CheckVerifyPath(p string) error {
+	if len(p) == 0 || len(p) > 256 || p[0] != '/' || strings.HasPrefix(p, "//") {
+		return errBadVerifyPath
+	}
+	for i := 0; i < len(p); i++ {
+		if !verifyPathByteOK(p[i]) {
+			return errBadVerifyPath
+		}
+	}
+	segs := strings.Split(p, "/")
+	// segs[0] is empty: the path starts with "/".
+	for i, s := range segs[1:] {
+		if s == "." || s == ".." {
+			return errBadVerifyPath
+		}
+		if s == "" && i != len(segs)-2 {
+			return errBadVerifyPath
+		}
+	}
+	return nil
+}
+
+func verifyPathByteOK(c byte) bool {
+	switch {
+	case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		return true
+	case c == '/' || c == '.' || c == '_' || c == '~' || c == '-':
+		return true
+	}
+	return false
+}
+
+// errBadVerifyPath is the single rejection message for CheckVerifyPath. It is
+// identical for every rejected value so the message itself leaks nothing.
+var errBadVerifyPath = errors.New(`--verify-path must be a path like /v1/models: one leading "/", at most 256 bytes, only letters, digits, / . _ ~ -, no "." or ".." segments, and no query, fragment or spaces. Nothing was saved.`)
 
 // New returns an empty config.
 func New() *Config {

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -38,7 +39,11 @@ Usage:
 
 Presets: openai, anthropic, github (read-only by default)
 Custom:  keybroker add myapi --upstream https://api.example.com --header Authorization \
-           --format "Bearer {secret}" --allow "GET,POST:/v1/" --cap 500 --env MYAPI_KEY
+           --format "Bearer {secret}" --verify-path /v1/models --allow "GET,POST:/v1/" --cap 500 --env MYAPI_KEY
+
+add checks the pasted key against the service's verify endpoint before saving
+it. Custom services must pass --verify-path (for example "/v1/models") or
+--no-verify to skip the check.
 
 Files live in ~/.keybroker (override with KEYBROKER_HOME).
 The passphrase is never read from an environment variable: an agent could read that.
@@ -185,6 +190,8 @@ func cmdAdd(args []string) error {
 	upstream := fs.String("upstream", "", "https://host of the real API")
 	header := fs.String("header", "", "header that carries the key")
 	format := fs.String("format", "", `header value template, e.g. "Bearer {secret}"`)
+	verifyPath := fs.String("verify-path", "", "path the key is checked against, e.g. /v1/models (overrides the preset's path)")
+	noVerify := fs.Bool("no-verify", false, "skip checking the key with the provider; a wrong key is saved unchecked")
 	capN := fs.Int("cap", -1, "max requests per day (0 = unlimited)")
 	envVar := fs.String("env", "", "env var name that should hold the phantom token")
 	replace := fs.Bool("replace", false, "replace an existing service with the same name")
@@ -200,6 +207,16 @@ func cmdAdd(args []string) error {
 		if err := config.CheckAuthFormat(*format); err != nil {
 			return err
 		}
+	}
+	// Check the verify path before touching the vault or prompting, so a bad
+	// value fails without writing anything under KEYBROKER_HOME.
+	if *verifyPath != "" {
+		if err := config.CheckVerifyPath(*verifyPath); err != nil {
+			return err
+		}
+	}
+	if _, isPreset := config.Presets()[name]; !isPreset && *verifyPath == "" && !*noVerify {
+		return errors.New("custom services need a way to check the key: pass --verify-path (for example \"/v1/models\") or --no-verify to save it unchecked. Nothing was saved.")
 	}
 
 	svc := config.Service{Name: name}
@@ -231,6 +248,9 @@ func cmdAdd(args []string) error {
 	if svc.AuthHeader == "" {
 		svc.AuthHeader = "Authorization"
 	}
+	if *verifyPath != "" {
+		svc.VerifyPath = *verifyPath
+	}
 
 	p, err := getPaths()
 	if err != nil {
@@ -248,7 +268,10 @@ func cmdAdd(args []string) error {
 	if err != nil {
 		return err
 	}
-	token, err := storeService(cfg, v, svc, secret, p)
+	if *noVerify {
+		fmt.Fprintln(os.Stderr, "Skipping the key check. A wrong key will show up as a 401 from the provider on the first real request.")
+	}
+	token, err := storeService(cfg, v, svc, secret, p, broker.DefaultTransport(), !*noVerify)
 	if err != nil {
 		return err
 	}
@@ -256,8 +279,13 @@ func cmdAdd(args []string) error {
 	return nil
 }
 
-// storeService validates, saves the secret to the vault, then saves the config.
-func storeService(cfg *config.Config, v *vault.Vault, svc config.Service, secret string, p paths) (string, error) {
+// storeService validates, optionally checks the key against the provider's
+// verify endpoint, then saves the secret to the vault and the config. When
+// verify is true nothing is written unless the provider accepts the key; the
+// request goes through rt, and nothing before the vault write may send the
+// key. migrate-env calls it with verify false so it keeps its current
+// behavior and sends no verify request.
+func storeService(cfg *config.Config, v *vault.Vault, svc config.Service, secret string, p paths, rt http.RoundTripper, verify bool) (string, error) {
 	secret = strings.TrimSpace(secret)
 	if len(secret) < 8 {
 		return "", errors.New("that key looks too short; nothing was saved")
@@ -272,6 +300,18 @@ func storeService(cfg *config.Config, v *vault.Vault, svc config.Service, secret
 	svc.PhantomSHA256 = hash
 	if err := svc.Validate(); err != nil {
 		return "", err
+	}
+	if verify {
+		upstream, uerr := url.Parse(svc.Upstream)
+		if uerr != nil || upstream == nil || upstream.Host == "" {
+			return "", fmt.Errorf("cannot check the key: invalid upstream %q. Nothing was saved.", svc.Upstream)
+		}
+		fmt.Fprintf(os.Stderr, "Checking the key: GET https://%s%s\n", upstream.Host, svc.VerifyPath)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := broker.VerifyKey(ctx, rt, &svc, secret); err != nil {
+			return "", err
+		}
 	}
 	v.Data.Secrets[svc.Name] = secret
 	if err := v.Save(); err != nil {
@@ -363,7 +403,7 @@ func cmdMigrateEnv(args []string) error {
 		}
 		svc := config.Presets()[m.Preset]
 		svc.Name = m.Preset
-		token, err := storeService(cfg, v, svc, m.Value, p)
+		token, err := storeService(cfg, v, svc, m.Value, p, nil, false)
 		if err != nil {
 			return fmt.Errorf("%s: %w", m.Key, err)
 		}

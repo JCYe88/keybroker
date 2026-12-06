@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -144,5 +146,86 @@ func TestCheckAuthFormat(t *testing.T) {
 				t.Errorf("error does not say nothing was saved: %q", msg)
 			}
 		})
+	}
+}
+
+// TestCheckVerifyPath proves CheckVerifyPath accepts only the allowed path
+// shape and refuses values that could change the host or reach a different
+// resource.
+func TestCheckVerifyPath(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		ok   bool
+	}{
+		{name: "models path", path: "/v1/models", ok: true},
+		{name: "underscore path", path: "/rate_limit", ok: true},
+		{name: "trailing slash", path: "/v1/models/", ok: true},
+		{name: "empty"},
+		{name: "no leading slash", path: "v1/models"},
+		{name: "protocol-relative host", path: "//evil.example/x"},
+		{name: "parent segment", path: "/v1/../admin"},
+		{name: "current segment", path: "/v1/./models"},
+		{name: "empty middle segment", path: "/a//b"},
+		{name: "query", path: "/v1/models?x=1"},
+		{name: "fragment", path: "/v1/models#a"},
+		{name: "space", path: "/a b"},
+		{name: "backslash", path: `/a\b`},
+		{name: "absolute url", path: "http://evil.example/"},
+		{name: "too long", path: "/" + strings.Repeat("a", 256)},
+		{name: "nul byte", path: "/v1/models\x00"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckVerifyPath(tc.path)
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("expected acceptance, got error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected rejection, got nil")
+			}
+			if !strings.Contains(err.Error(), "Nothing was saved") {
+				t.Errorf("error does not say nothing was saved: %q", err)
+			}
+		})
+	}
+}
+
+// TestPresetVerifyPaths proves every preset names the verify endpoint
+// `add` checks a pasted key against.
+func TestPresetVerifyPaths(t *testing.T) {
+	want := map[string]string{
+		"openai":    "/v1/models",
+		"anthropic": "/v1/models",
+		"github":    "/rate_limit",
+	}
+	for name, path := range want {
+		if got := Presets()[name].VerifyPath; got != path {
+			t.Errorf("preset %s VerifyPath = %q, want %q", name, got, path)
+		}
+	}
+}
+
+// TestSavedConfigHasNoVerifyPath proves the verify path is runtime-only and
+// never written to config.json, so the on-disk format stays a contract.
+func TestSavedConfigHasNoVerifyPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	c := New()
+	s := *validService()
+	s.VerifyPath = "/v1/models"
+	c.Services[s.Name] = &s
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "verify_path") {
+		t.Errorf("config.json contains a verify_path key:\n%s", raw)
 	}
 }

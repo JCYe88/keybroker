@@ -100,6 +100,29 @@ every command line to a history file in plain text, so a key in `--format`
 stays readable there after the command fails. `add` rejects a `--format` that
 looks like it contains a key and asks you to rotate it.
 
+Before saving a key, `add` sends it once to the service's verify endpoint on
+the pinned upstream (for presets `GET /v1/models`, GitHub `GET /rate_limit`)
+and saves the key only if the provider accepts it. Custom services must say
+where to check:
+
+```bash
+./keybroker add stripe-test \
+  --upstream https://api.stripe.com \
+  --header Authorization --format "Bearer {secret}" \
+  --verify-path /v1/balance \
+  --allow "GET:/v1/" --cap 200 --env STRIPE_API_KEY
+```
+
+`--verify-path` overrides the preset's path. `--no-verify` skips the check
+entirely and saves the key unchecked:
+
+```bash
+./keybroker add openai --no-verify
+```
+
+With `--no-verify` a wrong key stays in the vault and shows up as a 401 from
+the provider on the first real request.
+
 ### Other commands
 
 | Command | What it does |
@@ -169,6 +192,11 @@ broker as a separate OS user. Both are on the roadmap.
   agent can make those calls, up to the cap. Keep rules tight.
 - **Caps count requests, not dollars or tokens.** Also set spend limits at the
   provider.
+- **`add` sends the key once to the service's own upstream** (the pinned host)
+  to check it, unless `--no-verify` is set. A passing check only proves the
+  verify endpoint accepted the key, not that the key is scoped or limited the
+  way you want. `--no-verify` saves unchecked keys: a wrong key sits in the
+  vault until the first real request fails with a 401.
 - **Redaction only catches the exact key string**, not encoded versions such
   as base64. In streams it holds back a few bytes until the next chunk.
 - **Windows:** file-permission checks are skipped and the passphrase prompt
