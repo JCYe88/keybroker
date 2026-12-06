@@ -308,7 +308,7 @@ func cmdMigrateEnv(args []string) error {
 		return err
 	}
 	lines := envfile.Parse(string(raw))
-	plan := planMigrate(lines)
+	plan := planMigrate(file, lines)
 	if len(plan.Moves) == 0 && len(plan.Skips) == 0 {
 		fmt.Println("No known keys found (looked for OPENAI_API_KEY, ANTHROPIC_API_KEY, GITHUB_TOKEN). Nothing changed.")
 		return nil
@@ -319,6 +319,9 @@ func cmdMigrateEnv(args []string) error {
 	}
 	for _, m := range plan.Moves {
 		fmt.Printf("  %s -> service %q\n", m.Key, m.Preset)
+		if m.RewritesBaseURL {
+			fmt.Printf("    %s -> rewritten to the broker URL\n", config.Presets()[m.Preset].BaseURLEnv)
+		}
 	}
 	if len(plan.Skips) > 0 {
 		fmt.Println("Keys that will be skipped:")
@@ -363,9 +366,11 @@ func cmdMigrateEnv(args []string) error {
 		}
 		fmt.Printf("  moved %s\n", m.Key)
 	}
-	if len(tokens) > 0 {
-		lines = applyMigratePlan(lines, plan.Moves, tokens, brokerURLs)
+	if len(tokens) == 0 {
+		fmt.Println("Nothing moved. The file is unchanged.")
+		return nil
 	}
+	lines = applyMigratePlan(lines, plan.Moves, tokens, brokerURLs)
 	if err := fsutil.WriteFileAtomic(file, []byte(envfile.Render(lines))); err != nil {
 		return err
 	}

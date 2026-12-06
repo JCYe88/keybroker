@@ -19,6 +19,10 @@ type plannedMove struct {
 	Key    string // env var holding the real key, e.g. OPENAI_API_KEY
 	Preset string // preset name, used as the service name
 	Value  string // the real key value read from the file
+	// RewritesBaseURL is true when the file already has the preset's
+	// base-URL variable pointing at the default host, so the line gets
+	// rewritten to the broker URL instead of appended.
+	RewritesBaseURL bool
 }
 
 // plannedSkip is one key migrate-env leaves in the .env file. Reason is
@@ -39,8 +43,9 @@ type migratePlan struct {
 // points that variable at the preset's own upstream host. Any other base URL
 // means the app is configured to talk to a different server, so moving the
 // key would pin it to the wrong upstream. planMigrate skips those keys
-// instead: an unrecognised base URL fails closed.
-func planMigrate(lines []envfile.Line) migratePlan {
+// instead: an unrecognised base URL fails closed. file is the path the user
+// gave, used only in skip messages.
+func planMigrate(file string, lines []envfile.Line) migratePlan {
 	var plan migratePlan
 	for _, l := range lines {
 		if l.Key == "" || l.Value == "" || broker.IsPhantom(l.Value) {
@@ -52,14 +57,18 @@ func planMigrate(lines []envfile.Line) migratePlan {
 		}
 		p := config.Presets()[preset]
 		reason := ""
+		rewrite := false
 		if p.BaseURLEnv != "" {
-			reason = baseURLSkipReason(lines, preset, p)
+			reason = baseURLSkipReason(file, lines, preset, p)
+			if reason == "" {
+				rewrite = envfile.Has(lines, p.BaseURLEnv)
+			}
 		}
 		if reason != "" {
 			plan.Skips = append(plan.Skips, plannedSkip{Key: l.Key, Reason: reason})
 			continue
 		}
-		plan.Moves = append(plan.Moves, plannedMove{Key: l.Key, Preset: preset, Value: l.Value})
+		plan.Moves = append(plan.Moves, plannedMove{Key: l.Key, Preset: preset, Value: l.Value, RewritesBaseURL: rewrite})
 	}
 	return plan
 }
@@ -70,43 +79,53 @@ func planMigrate(lines []envfile.Line) migratePlan {
 // defends against moving a key into a service pinned to the preset upstream
 // while the file says the app talks to a different host, which would send
 // the key to the wrong upstream. Reasons never echo the base-URL value.
-func baseURLSkipReason(lines []envfile.Line, preset string, p config.Service) string {
-	var defs []string
+// A variable defined more than once is skipped even when all definitions
+// carry the same value: which line the app reads is ambiguous, so the key
+// fails closed.
+func baseURLSkipReason(file string, lines []envfile.Line, preset string, p config.Service) string {
+	defs := 0
+	value := ""
 	for _, l := range lines {
 		if l.Key == p.BaseURLEnv {
-			defs = append(defs, l.Value)
+			defs++
+			value = l.Value
 		}
 	}
-	if len(defs) == 0 {
+	if defs == 0 {
 		return ""
 	}
-	if len(defs) > 1 {
-		return fmt.Sprintf("%s is defined %d times, so keybroker cannot tell which host it names. The key is still in .env.", p.BaseURLEnv, len(defs))
+	if defs > 1 {
+		return fmt.Sprintf("%s is defined %d times, so keybroker cannot tell which host it names. The key is still in %s.", p.BaseURLEnv, defs, file)
 	}
-	value := defs[0]
 	upstream, err := url.Parse(p.Upstream)
 	if err != nil {
 		// Preset upstreams are constants; this is a fail-closed guard.
-		return notValidHTTPS(p.BaseURLEnv)
+		return notValidHTTPS(p.BaseURLEnv, file)
 	}
-	if strings.Contains(value, "$") || hasControlChar(value) {
-		return notValidHTTPS(p.BaseURLEnv)
+	if strings.Contains(value, "$") || hasNonPrintable(value) {
+		return notValidHTTPS(p.BaseURLEnv, file)
 	}
 	u, err := url.Parse(value)
 	if err != nil || u.Hostname() == "" {
-		return notValidHTTPS(p.BaseURLEnv)
+		return notValidHTTPS(p.BaseURLEnv, file)
 	}
 	if u.Scheme != "https" {
 		if u.Scheme == "http" {
-			return fmt.Sprintf("keybroker only sends keys over https, so %s is left as it is. The key is still in .env.", p.BaseURLEnv)
+			return fmt.Sprintf("keybroker only sends keys over https, so %s is left as it is. The key is still in %s.", p.BaseURLEnv, file)
 		}
-		return notValidHTTPS(p.BaseURLEnv)
+		return notValidHTTPS(p.BaseURLEnv, file)
 	}
 	if u.User != nil {
 		// User info hides the real host behind the @; never echo it back.
-		return notValidHTTPS(p.BaseURLEnv)
+		return notValidHTTPS(p.BaseURLEnv, file)
 	}
 	host := u.Hostname()
+	// url.Parse decodes percent-escapes in hosts, so a value of plain
+	// printable ASCII can still yield a hostname with control characters or
+	// bidi overrides. Only print hostnames made of safe bytes.
+	if !safeHostname(host) {
+		return notValidHTTPS(p.BaseURLEnv, file)
+	}
 	port := u.Port()
 	defPort := "443"
 	if upstream.Port() != "" {
@@ -119,8 +138,8 @@ func baseURLSkipReason(lines []envfile.Line, preset string, p config.Service) st
 		if port != "" {
 			shown = net.JoinHostPort(host, port)
 		}
-		return fmt.Sprintf("%s points to %s, not %s. The key is still in .env. To broker it, run: keybroker add %s --upstream https://%s",
-			p.BaseURLEnv, shown, upstream.Hostname(), preset, shown)
+		return fmt.Sprintf("%s points to %s, not %s. The key is still in %s. To broker it, run: keybroker add %s --upstream https://%s",
+			p.BaseURLEnv, shown, upstream.Hostname(), file, preset, shown)
 	}
 	return ""
 }
@@ -147,18 +166,38 @@ func applyMigratePlan(lines []envfile.Line, moves []plannedMove, tokens map[stri
 	return lines
 }
 
-func notValidHTTPS(baseURLEnv string) string {
-	return fmt.Sprintf("%s is not a valid https URL. The key is still in .env.", baseURLEnv)
+func notValidHTTPS(baseURLEnv, file string) string {
+	return fmt.Sprintf("%s is not a valid https URL. The key is still in %s.", baseURLEnv, file)
 }
 
-// hasControlChar reports whether s contains a control character. A base URL
-// carrying one is not a usable https URL, and printing it back could corrupt
-// the terminal, so such values are skipped without being echoed.
-func hasControlChar(s string) bool {
+// hasNonPrintable reports whether s contains a byte outside printable ASCII
+// (0x21-0x7E). A base URL carrying control characters, non-ASCII bytes or
+// whitespace is not a usable https URL, and printing it back could corrupt
+// the terminal or smuggle escape sequences, so such values are skipped
+// without being echoed.
+func hasNonPrintable(s string) bool {
 	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] == 0x7f {
+		if s[i] < 0x21 || s[i] > 0x7e {
 			return true
 		}
 	}
 	return false
+}
+
+// safeHostname reports whether every byte of host is an ASCII letter, digit,
+// dot, dash, or one of the IPv6 bracket and colon characters. It defends
+// against printing a hostname that carries escape or bidi characters:
+// url.Parse decodes percent-escapes in hosts, so a value can be printable
+// ASCII in the file and still parse to a hostname with unusual bytes.
+func safeHostname(host string) bool {
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			c == '.', c == '-', c == '[', c == ']', c == ':':
+		default:
+			return false
+		}
+	}
+	return true
 }
