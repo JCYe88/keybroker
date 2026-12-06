@@ -131,11 +131,53 @@ the provider on the first real request.
 | `keybroker env` | Prints `export *_BASE_URL=...` lines for your shell. |
 | `keybroker remove <name>` | Deletes a service and its key. |
 | `keybroker add <name> --replace` | Rotates a key and issues a new phantom token. |
+| `keybroker decoy create --label <t>` | Plants a decoy token; prints it once, stores only its hash. |
+| `keybroker decoy list` | Shows decoy labels and creation dates. |
+| `keybroker decoy remove <label>` | Deletes a decoy. |
 | `keybroker verify-audit` | Checks the audit log hasn't been edited. |
 | `keybroker verify-audit --show` | Same check, then prints the verified entries as a table. See [Reading the audit log](#reading-the-audit-log). |
 
 Files live in `~/.keybroker/` (override with `KEYBROKER_HOME`): `config.json`,
 `vault.json`, `audit.log` and `usage.json`, all mode `0600` in a `0700` folder.
+
+### Decoy tokens
+
+A decoy is a `kb_` token that looks exactly like a real phantom token but
+unlocks nothing. You plant it somewhere an attacker or a hijacked agent
+would look: an old `.env` file, a forgotten notebook, a scratch script. The
+broker stores only its SHA-256 hash and a label naming the planted place.
+
+```bash
+./keybroker decoy create --label old-env-file
+```
+
+This prints the token once. Paste it where you want the tripwire:
+
+```
+# /tmp/old-backup/.env  (nobody should be reading this anymore)
+OPENAI_API_KEY=kb_IbjPedJ_4aeFZzQ4Pc_Dhn2lD6g1mj1WJw1uoUNgXvg
+```
+
+If any request reaching the broker carries that token, the broker denies it
+with the same 401 a wrong token gets, writes a `decoy` audit entry, and
+prints one loud line to the broker's stderr:
+
+```
+keybroker ALERT: decoy token "old-env-file" was used (GET service "openai"). Something read the place you planted it. Check what can read it, then run keybroker verify-audit --show.
+```
+
+The alert prints on every use, even while the audit log is broken. The
+caller never learns it touched a decoy: the response is identical to any
+wrong-token response, so an attacker gets no signal that the place was
+detected.
+
+`keybroker decoy list` shows the labels and creation dates (never hashes or
+tokens), and `keybroker decoy remove <label>` deletes one. Neither command
+asks for the vault passphrase, because both only read and write
+`config.json`.
+
+A running broker read the config at startup, so `create` and `remove` only
+take effect after you restart `keybroker run`.
 
 ### Reading the audit log
 
@@ -163,6 +205,11 @@ The `status` field means a different thing depending on the decision:
   streaming.
 * **`"decision":"deny"`**: `status` is the code keybroker returned itself and
   the upstream was never contacted.
+* **`"decision":"decoy"`**: a request carried a planted decoy token. It is
+  keybroker's own verdict, like a deny: `status` is the code returned to
+  the caller (the same 401 a wrong token gets), the upstream was never
+  contacted, and `reason` names the decoy label. In `verify-audit --show`
+  the status prints under `BROKER` and `UPSTREAM` is `-`.
 
 `verify-audit --show` prints the verified entries with `BROKER` and
 `UPSTREAM` columns so the two kinds of status never sit in one column. Times
@@ -176,10 +223,12 @@ SEQ  TIME                     SERVICE  METHOD  PATH                  DECISION  B
 3    2026-01-02 09:15:41 PST  openai   POST    /v1/chat/completions  allow     -       -         -
 4    2026-01-02 09:15:42 PST  openai   POST    /v1/chat/completions  upstream  -       401       -
 5    2026-01-02 09:16:02 PST  github   DELETE  /repos/acme/app       deny      403     -         blocked by policy: DELETE /repos/acme/app is not in this service's allow list
+6    2026-01-02 09:17:30 PST  openai   GET     /v1/models            decoy     401     -         decoy token used (label "old-env-file"); unknown service or bad token
 ```
 
 Rows 1–2 are one allowed request: logged, then answered by the provider with
-401 (often a wrong or revoked key). Row 5 is keybroker's own 403. Paths longer
+401 (often a wrong or revoked key). Row 5 is keybroker's own 403. Row 6 is a
+decoy hit: keybroker's own 401, with the planted place named in the reason. Paths longer
 than 60 characters are cut with `…`. Fields that came from the agent's request
 (path, reason) print with terminal control characters escaped and
 backslashes doubled, so a crafted path cannot inject escape sequences into
@@ -309,6 +358,12 @@ broker as a separate OS user. Both are on the roadmap.
   as base64. In streams it holds back a few bytes until the next chunk.
 - **Windows:** file-permission checks are skipped and the passphrase prompt
   may echo. Use WSL for now.
+- **Decoy detection only works when the decoy is sent to this broker.** A
+  decoy used directly against the provider (bypassing the local broker)
+  fails there and raises no alert here. The alert proves something read the
+  planted place, not what it did with the token.
+- **An older keybroker binary refuses a config that has decoys.** The `decoys`
+  field is new; update before planting one, or an old `run` will not start.
 - **New services need a broker restart.** A lost phantom token means
   `add --replace`.
 - **`migrate-env` reads only the `.env` file you point it at.** Keys sitting

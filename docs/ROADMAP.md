@@ -39,11 +39,11 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 - [x] `verify-audit` gains `--show` to print entries in a readable table with an "upstream" column.
 - [x] The audit JSON format does not change (old logs still verify).
 
-### KB-006: Audit write failures fail closed (status: todo)
+### KB-006: Audit write failures fail closed (status: done)
 `broker.log` ignores audit write errors (`_ = b.audit.Append(e)`). A full disk would let requests through unlogged.
-- [ ] If the audit entry for a request cannot be written, the broker denies that request with 503 and prints an error to stderr.
-- [ ] Remaining ignored errors in the code either get handled or get a same-line reason (ANTI-SLOP.md section 8).
-- [ ] Tests simulate a failing audit writer.
+- [x] If the audit entry for a request cannot be written, the broker denies that request with 503 and prints an error to stderr.
+- [x] Remaining ignored errors in the code either get handled or get a same-line reason (ANTI-SLOP.md section 8).
+- [x] Tests simulate a failing audit writer.
 
 ### KB-007: Decoy tokens (status: todo)
 - [ ] `keybroker decoy create --label <where-planted>` prints a decoy `kb_` token once and stores its hash and label.
