@@ -14,3 +14,11 @@ import (
 func isSocketRefused(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED)
 }
+
+// isDroppedWriteErr reports whether err from a write to the control socket
+// means the peer already closed the connection: EPIPE or a reset. The
+// control tests use it to accept "write failed because we were dropped"
+// as a pass.
+func isDroppedWriteErr(err error) bool {
+	return errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
+}

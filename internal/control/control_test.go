@@ -371,6 +371,10 @@ func TestPeerUIDCheckFailsClosed(t *testing.T) {
 
 // wantDropped connects, sends a valid status request and asserts the
 // server answers with nothing: the connection is closed without a reply.
+// A write error of EPIPE or connection reset is itself proof of the drop:
+// the server closed before the request landed (linux does this; on some
+// kernels the client's write races the close). The test fails only when
+// the server sends response bytes back.
 func wantDropped(t *testing.T, srv *Server) {
 	t.Helper()
 	conn, err := net.Dial("unix", srv.path)
@@ -380,12 +384,18 @@ func wantDropped(t *testing.T, srv *Server) {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(2 * time.Second))
 	if _, err := conn.Write([]byte(`{"op":"status"}` + "\n")); err != nil {
+		if isDroppedWriteErr(err) {
+			return // the server already dropped us: that is the assertion
+		}
 		t.Fatal(err)
 	}
 	buf := make([]byte, 1)
-	if _, err := conn.Read(buf); err == nil {
-		t.Fatalf("dropped peer got a response: %q", buf)
+	n, err := conn.Read(buf)
+	if err == nil && n > 0 {
+		t.Fatalf("dropped peer got a response: %q", buf[:n])
 	}
+	// EOF or reset with no bytes: the connection was closed without a
+	// reply, which is the drop this test asserts.
 }
 
 // TestSendRoundTrip pins the client and server on the wire format: one
