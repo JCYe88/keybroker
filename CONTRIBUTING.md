@@ -1,0 +1,36 @@
+# Contributing
+
+## Workflow
+
+1. Each piece of work is a **chunk** from [docs/ROADMAP.md](docs/ROADMAP.md), with an ID like `KB-003`.
+2. Claude writes the chunk spec and a prompt for the coding agent. Joey approves it.
+3. The coding agent works on branch `kb-<id>-<slug>` and opens a pull request using the chunk report in [AGENTS.md](AGENTS.md).
+4. Claude reviews the pull request (format in [CLAUDE.md](CLAUDE.md)). The coding agent fixes findings on the same branch.
+5. Joey merges. Nobody else merges to `main`.
+
+## Setup
+
+Requires Go 1.24 or newer.
+
+```bash
+go test -race ./...
+go build -trimpath -o keybroker ./cmd/keybroker
+```
+
+Try changes with a throwaway home directory so you never touch real keys:
+
+```bash
+export KEYBROKER_HOME=~/kb-test
+./keybroker init
+```
+
+## Rules
+
+* Read [AGENTS.md](AGENTS.md), [ANTI-SLOP.md](ANTI-SLOP.md) and [SECURITY.md](SECURITY.md) first.
+* Standard library only, unless a dependency is approved in the chunk spec.
+* Never put real keys, phantom tokens or passphrases in code, tests, commits or issues.
+* Security vulnerabilities go through [SECURITY.md](SECURITY.md), not public issues.
+
+## Commit messages
+
+Imperative and specific: "Reject keys passed in --format before prompting". No "update files", no emoji.

@@ -1,0 +1,114 @@
+# AGENTS.md
+
+Instructions for any AI coding agent working in this repository (pi.dev, Claude Code, Codex, others). Read this file, [ANTI-SLOP.md](ANTI-SLOP.md) and [SECURITY.md](SECURITY.md) before changing code.
+
+## What this project is
+
+keybroker lets AI agents use API keys without seeing them. Real keys live in an encrypted vault on the user's machine. Agents get phantom tokens (`kb_...`). A localhost proxy checks each request against per-service rules and injects the real key only for the one upstream host that key belongs to. We never hold user keys, and that design constraint overrides convenience.
+
+Roadmap and acceptance criteria: [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Roles
+
+* **Joey** owns the project, approves plans and merges pull requests.
+* **The coding agent** (usually pi.dev) implements one roadmap item ("chunk") per branch and opens a pull request with a chunk report.
+* **Claude** acts as product manager and reviewer: writes chunk specs and prompts, reviews pull requests, keeps the roadmap current. Claude does not merge.
+
+## Commands
+
+```bash
+gofmt -l .                 # must print nothing
+go vet ./...
+go test -race ./...
+go build -trimpath -o keybroker ./cmd/keybroker
+```
+
+Run all four before opening a pull request. Paste their real output in the chunk report.
+
+## Layout
+
+```
+cmd/keybroker/        CLI entry point and commands
+internal/broker/      proxy handler, phantom tokens, caps, response redaction
+internal/vault/       encrypted vault (AES-256-GCM, PBKDF2-SHA256)
+internal/audit/       HMAC-chained audit log
+internal/config/      services, presets, validation
+internal/envfile/     .env parsing and rewriting
+internal/prompt/      hidden terminal input
+internal/fsutil/      atomic 0600 writes, permission checks
+```
+
+## Security-sensitive code
+
+Changes to these need a "Security impact" section in the pull request that names the threat each touched check defends against:
+
+* `internal/vault/` (all files)
+* `internal/audit/` (all files)
+* `internal/broker/broker.go`, `phantom.go`, `redact.go`, `usage.go`
+* `internal/config/config.go` (`Validate` functions and presets)
+* `internal/fsutil/`, `internal/prompt/`
+
+## Hard rules
+
+1. **Go standard library only.** No third-party modules without Joey's written approval in the chunk spec.
+2. **No real secrets anywhere:** not in code, tests, fixtures, commits, pull request text or logs. Use `sk-EXAMPLE-0000` and `kb_EXAMPLE` style fakes.
+3. **Fail closed.** If a check cannot complete, deny the request.
+4. **Never weaken a security default** (loopback-only listen, https-only upstreams, default-deny rules, permission checks, no passphrase from env or files, TLS verification on) without sign-off.
+5. **Every behavior change ships with tests.** Every new security check ships with a test that proves it blocks its attack.
+6. **No network in tests.** Use `httptest`.
+7. **One chunk per branch.** Branch name: `kb-<id>-<short-slug>`, for example `kb-003-verify-key-on-add`.
+8. **No drive-by changes.** List problems you notice outside the task in the report.
+9. **Keep docs true.** If behavior changes, update README.md (usage, threat model, known limits) in the same pull request.
+10. **Audit log and config formats are contracts.** Do not rename or remove JSON fields without a migration plan in the spec; old audit logs must still verify.
+
+## Go conventions
+
+* Return errors; wrap with context (`fmt.Errorf("load config: %w", err)`). No `panic` for expected conditions.
+* Doc comments on every exported identifier and every security check. Say what the check defends against.
+* Keep functions short. Prefer the direct version over an abstraction with one implementation.
+* Errors shown to users say what happened and what to do next (see ANTI-SLOP.md section 5).
+* Constant-time comparison (`crypto/subtle`, `hmac.Equal`) for anything secret-derived.
+* Use `crypto/rand` for anything random.
+
+## Definition of done
+
+* The chunk spec's acceptance criteria are met, each one checked off in the report.
+* `gofmt`, `go vet` and `go test -race` pass, with output pasted.
+* New behavior has tests; security checks have attack tests.
+* README and docs updated where behavior changed.
+* The report follows ANTI-SLOP.md.
+
+## Chunk report (pull request description)
+
+Use this structure exactly. It is required structure, not a wrap-up.
+
+```markdown
+## Chunk
+KB-<id>: <title>
+
+## Deviations from the spec
+None. / <what differs and why>
+
+## What changed
+<counts and facts: files changed, tests added, commands added>
+
+## Acceptance criteria
+- [x] <criterion 1>
+- [ ] <criterion 2> (not done: <reason>)
+
+## Security impact
+<which checks changed and the threat each defends against, or "None: does not touch secret handling.">
+
+## Verification
+<exact commands and trimmed real output for gofmt, go vet, go test -race>
+
+## Not verified
+<anything you could not test, or "Nothing.">
+
+## Noticed but not changed
+<problems outside the task, or "Nothing.">
+```
+
+## When unsure
+
+Stop and ask in the report instead of guessing. An unanswered question costs less than a wrong security decision.
