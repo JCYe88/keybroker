@@ -162,6 +162,16 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusUnauthorized, "unknown service or bad token")
 		return
 	}
+	// Defense in depth: no decoy request may ever reach the transport, and
+	// none may charge the daily cap. In practice a decoy already fails the
+	// phantom-token check above, and a request mixing a valid phantom in one
+	// header with a decoy in another passes that check on the phantom, so
+	// this check must run before allowed() and usage.Take to keep the decoy
+	// request from consuming a cap slot.
+	if decoyHit != nil {
+		deny(http.StatusUnauthorized, "unknown service or bad token")
+		return
+	}
 	if !allowed(svc, r.Method, rest) {
 		deny(http.StatusForbidden, "blocked by policy: "+r.Method+" "+rest+" is not in this service's allow list")
 		return
@@ -203,15 +213,6 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Header.Del(svc.AuthHeader)
 	out.Header.Set(svc.AuthHeader, strings.Replace(svc.AuthFormat, "{secret}", secret, 1))
-
-	// Defense in depth: no decoy request may ever reach the transport. In
-	// practice a decoy already fails the phantom-token check above, because
-	// its hash is not the service's; this catches any future path that would
-	// allow a request while a decoy was presented.
-	if decoyHit != nil {
-		deny(http.StatusUnauthorized, "unknown service or bad token")
-		return
-	}
 
 	// Log the allow decision BEFORE contacting the upstream: a request whose
 	// entry cannot be written must never send the real key, or a full disk

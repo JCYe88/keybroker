@@ -688,6 +688,7 @@ func TestDecoyInAnyHeader(t *testing.T) {
 				s.AuthFormat = "Bearer {secret}"
 			}, nil)
 			decoy := h.addDecoy(decoyLabel)
+			before := h.b.usage.Today("openai", time.Now())
 
 			rec := h.do("GET", "/s/openai/v1/models", tc.headers(t, h, decoy))
 			if rec.Code != http.StatusUnauthorized {
@@ -695,6 +696,9 @@ func TestDecoyInAnyHeader(t *testing.T) {
 			}
 			if h.hits.Load() != 0 {
 				t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+			}
+			if after := h.b.usage.Today("openai", time.Now()); after != before {
+				t.Errorf("usage counter moved from %d to %d, a decoy request must not charge the cap", before, after)
 			}
 
 			var got []audit.Entry
