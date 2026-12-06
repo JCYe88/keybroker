@@ -51,17 +51,17 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 - [x] `keybroker decoy list` and `keybroker decoy remove <label>`.
 - [x] Tests prove a decoy never reaches an upstream and always alerts.
 
-### KB-008: Per-agent tokens (status: todo)
-- [ ] A service can have several named tokens (`keybroker token add <service> --agent pi --cap 2000`), each with its own optional daily cap.
-- [ ] The audit log records the agent name. `list` shows usage per agent.
-- [ ] `keybroker token revoke <service> --agent <name>` disables one token without affecting others.
-- [ ] Config migration keeps existing single-token services working.
+### KB-008: Per-agent tokens (status: done)
+- [x] A service can have several named tokens (`keybroker token add <service> --agent pi --cap 2000`), each with its own optional daily cap.
+- [x] The audit log records the agent name. `list` shows usage per agent.
+- [x] `keybroker token revoke <service> --agent <name>` disables one token without affecting others.
+- [x] Config migration keeps existing single-token services working.
 
 ### KB-009: Panic button (status: todo)
 - [ ] `keybroker lock` makes a running broker deny every request (423) until `keybroker unlock`, which asks for the passphrase.
 - [ ] The lock survives a broker restart.
 - [ ] `lock` prints a "report and revoke" checklist: each service, its provider's key-revocation page, and the commands to rotate the key. Where a provider supports leaked-key reporting, the checklist says how; nothing is sent automatically.
-- [ ] Needs decision: how `lock` reaches the running broker (lock file the broker checks per request, or a local Unix socket).
+- [x] Decision made (D1): `lock` reaches the running broker through a lock file the broker checks per request, latched in memory once seen; only a valid unlock proof clears the latch.
 
 ### KB-010: Spend caps for AI APIs (status: needs decision)
 - [ ] For OpenAI-compatible and Anthropic responses, the broker reads token usage (non-streaming JSON and the final usage event in streams) and adds cost from a per-model price table in config. Local models default to $0.

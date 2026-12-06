@@ -1,0 +1,181 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+
+	"keybroker/internal/broker"
+	"keybroker/internal/config"
+	"keybroker/internal/prompt"
+	"keybroker/internal/vault"
+)
+
+// revokeLinks maps a preset service name to the provider page where its
+// keys can be revoked (decision D7). The link is used only when the service
+// name matches a preset AND its upstream equals that preset's default
+// upstream, so a service that merely shares a preset name but points at
+// another host never sends the user to the wrong dashboard.
+var revokeLinks = map[string]string{
+	"openai":    "https://platform.openai.com/api-keys",
+	"anthropic": "https://platform.claude.com/settings/keys",
+	"github":    "https://github.com/settings/tokens",
+}
+
+// cmdLock is the panic button (KB-009). It needs no passphrase and works
+// whether or not a broker is running (decision D2): the running broker sees
+// the lock file on its next request, and a broker started later reads it at
+// startup. Threat: the owner must be able to stop every request instantly,
+// including from a second shell while an agent is busy.
+func cmdLock() error {
+	return lockWithWriter(os.Stdout)
+}
+
+// lockWithWriter writes the lock file and prints the locked line and the
+// report-and-revoke checklist to w. Split from cmdLock so tests capture the
+// output without swapping os.Stdout.
+func lockWithWriter(w io.Writer) error {
+	p, err := getPaths()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(p.dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(p.dir, 0o700); err != nil {
+			return err
+		}
+		if err := os.Chmod(p.dir, 0o700); err != nil {
+			return err
+		}
+	}
+	if err := writeLockFile(p.lock); err != nil {
+		return err
+	}
+	fmt.Fprintln(w, "keybroker is locked. The broker refuses every request with 423 until you run `keybroker unlock` with the vault passphrase.")
+	return printLockChecklist(w, p)
+}
+
+// writeLockFile creates the lock file unless a parsable one already exists,
+// so running `lock` again keeps the same id (AC1). An unparsable lock file
+// is replaced with a fresh id: the old file latches brokers with an empty
+// id anyway (decision D4), and a fresh id lets `unlock` produce a proof.
+func writeLockFile(path string) error {
+	if _, err := broker.ReadLock(path); err == nil {
+		return nil // already locked with a valid id; keep it
+	}
+	id, err := broker.NewLockID()
+	if err != nil {
+		return err
+	}
+	return broker.WriteLock(path, broker.LockRecord{ID: id, Created: broker.NowRFC3339()})
+}
+
+// printLockChecklist prints the report-and-revoke checklist (AC10): for
+// each service in sorted order, its name, upstream host, the provider's key
+// revocation page or a dashboard line for custom hosts, and the exact
+// command that rotates the key with today's CLI. It never prints secrets,
+// tokens or hashes: only names, hosts, URLs and commands.
+func printLockChecklist(w io.Writer, p paths) error {
+	cfg, err := config.Load(p.config)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(w, "\nNo services configured; nothing to revoke at a provider.")
+			fmt.Fprintln(w, "\nWhen you are done investigating, run: keybroker unlock")
+			return nil
+		}
+		return err
+	}
+	fmt.Fprintln(w, "\nReport and revoke checklist:")
+	if len(cfg.Services) == 0 {
+		fmt.Fprintln(w, "  No services configured; nothing to revoke at a provider.")
+	}
+	for _, name := range cfg.Names() {
+		s := cfg.Services[name]
+		host := upstreamHost(s.Upstream)
+		fmt.Fprintf(w, "\n  %s (upstream %s)\n", name, host)
+		if link, ok := revokeLinks[name]; ok && s.Upstream == config.Presets()[name].Upstream {
+			fmt.Fprintf(w, "    Revoke the key: %s\n", link)
+		} else {
+			fmt.Fprintf(w, "    Revoke it in the dashboard of %s\n", host)
+		}
+		fmt.Fprintf(w, "    Then rotate it here: keybroker add %s --replace\n", name)
+	}
+	fmt.Fprintln(w, "\nSee what ran while you were exposed:")
+	fmt.Fprintln(w, "  keybroker verify-audit --show")
+	fmt.Fprintln(w, "\nLast step, once you have rotated what you must:")
+	fmt.Fprintln(w, "  keybroker unlock")
+	return nil
+}
+
+// upstreamHost extracts the host from a service upstream for the checklist.
+// An unparsable upstream (config.Validate rejects those, so this is only
+// reachable with a hand-edited config) prints as-is, never dropped.
+func upstreamHost(upstream string) string {
+	u, err := url.Parse(upstream)
+	if err != nil || u.Host == "" {
+		return upstream
+	}
+	return u.Host
+}
+
+// cmdUnlock removes the lock by proving the vault passphrase is known: the
+// proof MAC is keyed with the vault's audit key, which only the passphrase
+// unlocks. It writes the proof, then removes the lock file, whether or not a
+// broker is running (decision D8): a running broker clears its latch on the
+// next request, and a broker started later simply starts unlocked.
+func cmdUnlock() error {
+	p, err := getPaths()
+	if err != nil {
+		return err
+	}
+	// Check the lock before prompting: no passphrase prompt when there is
+	// nothing to unlock, and a corrupted lock file fails with instructions
+	// instead of a wasted prompt.
+	if _, err := broker.ReadLock(p.lock); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Println("keybroker is not locked.")
+			return nil
+		}
+		return fmt.Errorf("%w; a locked broker stays locked until it restarts. Delete the file (%s), then run `keybroker run`", err, p.lock)
+	}
+	fmt.Fprint(os.Stderr, "Vault passphrase: ")
+	pass, err := prompt.Hidden("")
+	if err != nil {
+		return err
+	}
+	return writeUnlockProof(p, pass)
+}
+
+// writeUnlockProof verifies the passphrase against the vault and, on
+// success, writes <home>/unlock with a MAC over the lock id and removes
+// <home>/lock. Nothing is written before the passphrase checks out, so a
+// wrong passphrase leaves every file untouched (AC6). Split from cmdUnlock
+// so tests call it directly instead of swapping stdin (like mintAgentToken).
+func writeUnlockProof(p paths, pass string) error {
+	rec, err := broker.ReadLock(p.lock)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Println("keybroker is not locked.")
+			return nil
+		}
+		return fmt.Errorf("%w; a locked broker stays locked until it restarts. Delete the file (%s), then run `keybroker run`", err, p.lock)
+	}
+	v, err := vault.Unlock(p.vault, pass)
+	if err != nil {
+		if errors.Is(err, vault.ErrWrongPassphrase) {
+			return errors.New("wrong passphrase; nothing was written and the broker stays locked")
+		}
+		return err
+	}
+	defer v.Close()
+	proof := broker.UnlockRecord{ID: rec.ID, MAC: broker.UnlockMAC(v.Data.AuditKey, rec.ID)}
+	if err := broker.WriteUnlock(p.unlock, proof); err != nil {
+		return err
+	}
+	if err := os.Remove(p.lock); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove lock file: %w (the unlock proof was written; remove %s by hand)", err, p.lock)
+	}
+	fmt.Println("keybroker unlocked. A running broker picks this up on its next request.")
+	return nil
+}

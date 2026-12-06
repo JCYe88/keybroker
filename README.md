@@ -136,11 +136,15 @@ the provider on the first real request.
 | `keybroker decoy remove <label>` | Deletes a decoy. |
 | `keybroker token add <service> --agent <name> [--cap N]` | Mints a per-agent token; prints it once, stores only its hash. |
 | `keybroker token revoke <service> --agent <name>` | Disables one token without affecting the others. |
+| `keybroker lock` | Panic button: every request gets 423 until `unlock`. Prints a report-and-revoke checklist. |
+| `keybroker unlock` | Clears the lock; asks for the vault passphrase. |
 | `keybroker verify-audit` | Checks the audit log hasn't been edited. |
 | `keybroker verify-audit --show` | Same check, then prints the verified entries as a table. See [Reading the audit log](#reading-the-audit-log). |
 
 Files live in `~/.keybroker/` (override with `KEYBROKER_HOME`): `config.json`,
 `vault.json`, `audit.log` and `usage.json`, all mode `0600` in a `0700` folder.
+While the panic button is in use, `lock` and `unlock` marker files sit next
+them; see [Panic button](#panic-button-lock-and-unlock).
 
 ### Decoy tokens
 
@@ -216,6 +220,40 @@ openai
     codex   3 today, service cap only
     old     1 today, service cap only, revoked 2026-01-03
 ```
+
+### Panic button (lock and unlock)
+
+When something feels wrong, cut every request off in one command:
+
+```bash
+./keybroker lock      # no passphrase, works with or without a running broker
+./keybroker unlock    # asks for the vault passphrase
+```
+
+`lock` writes a `lock` file in the keybroker home. A running broker sees it
+on its next request and answers 423 (`keybroker is locked; the owner must
+run keybroker unlock`) for every request until `unlock` runs, including
+requests carrying valid phantom tokens. Each locked denial is audited
+(`deny`, reason `broker locked`, status 423), and a decoy used while locked
+still fires its alert.
+
+The lock survives a broker restart: a broker started with the lock file
+present starts locked. Deleting the lock file does not unlock a running
+broker; the broker latches the lock in memory. Only `unlock` clears it, and
+`unlock` proves it knows the vault passphrase: it writes an `unlock` proof
+whose MAC is keyed with the vault's audit key, a value that exists only in
+the memory of a broker or CLI process that just opened the vault. A running
+broker consumes the proof on its next request; a broker started after the
+proof finds no lock file simply starts unlocked and removes the stale
+proof.
+
+`lock` prints a report-and-revoke checklist: each service, its upstream
+host, the provider's key-revocation page (the openai, anthropic and github
+presets on their default upstreams) or a line pointing at the dashboard of
+custom hosts, and the command to rotate the key
+(`keybroker add <name> --replace`). Finish with `keybroker verify-audit
+--show` to see what ran while the key was exposed, then `keybroker unlock`.
+Nothing is sent to any provider automatically.
 
 ### Reading the audit log
 
@@ -348,6 +386,7 @@ end-to-end demo.
 | **Vault**: AES-256-GCM, PBKDF2-SHA256 at 600k iterations, header bound as AAD, weak settings refused | Offline reading of keys; downgrading the KDF |
 | **No passphrase from env vars or files** | Agents reading the passphrase the same way they'd read `.env` |
 | **HMAC-chained audit log** (key held in the vault); broker refuses to start if the log was edited | Attackers quietly deleting or rewriting history |
+| **Panic button**: `lock` file checked per request, latched in memory; `unlock` proof MAC keyed with the vault's audit key | Stopping every request instantly when something looks wrong, without the attacker being able to undo it from files |
 | **Refuses files with group/other permissions** | Other users on the machine reading your vault or config |
 | **Atomic writes** | Crashes corrupting the vault or config |
 
@@ -368,6 +407,7 @@ broker as a separate OS user. Both are on the roadmap.
 - Agents or scripts sending keys to the wrong host
 - Agents doing more than they should with a key (writes, deletes, runaway loops)
 - Leaked `.env` and config files, and edited audit logs
+- A hijacked agent that must be stopped now: `keybroker lock` refuses every request with 423 until the passphrase holder runs `keybroker unlock`. An agent that deletes the lock file cannot unlock a running broker (the lock is latched in memory) and still needs the passphrase to start the broker
 
 **Not protected yet**
 - **Audit entries are not fsynced**, so a power cut can lose the last
@@ -423,6 +463,19 @@ broker as a separate OS user. Both are on the roadmap.
 - **`migrate-env` reads only the `.env` file you point it at.** Keys sitting
   in your shell environment or in other config files are not detected or
   moved.
+- **An agent can run `keybroker lock`.** That is denial of service only: it
+  stops requests but exposes nothing, and only the passphrase holder can
+  run `unlock`. Still, a hijacked agent can keep your agents idle until you
+  notice.
+- **No leaked-key reporting in the `lock` checklist yet.** It links the
+  revocation pages of the openai, anthropic and github presets on their
+  default upstreams and points custom hosts at their dashboard. Nothing is
+  reported or sent to any provider automatically.
+- **A corrupted or world-readable lock file keeps the broker locked until
+  you restart it.** The broker latches it with no id, so no proof can
+  match; delete the file and run `keybroker run` again.
+- **`lock` and `unlock` only affect this broker.** Providers keep serving
+  keys used directly against them, bypassing keybroker.
 - **Not independently audited.**
 
 ## Roadmap (from the product plan)
