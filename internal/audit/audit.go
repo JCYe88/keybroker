@@ -117,9 +117,9 @@ func Walk(path string, key []byte, fn func(Entry) error) (int, error) {
 // verifyChain runs the audit chain checks over path. For every entry that
 // passes all of them, in file order, it calls fn before moving on; fn may
 // be nil for callers that only need the count. It returns the number of
-// entries that verified, the prev MAC of the last verified entry (the
-// "genesis" constant when none verified), and the first error found. Callers
-// rely on its counts and error messages, so keep them stable.
+// entries that verified, the MAC of the last verified entry ("genesis" when
+// none verified, "" when the file cannot be opened), and the first error
+// found. Callers rely on its counts and error messages, so keep them stable.
 func verifyChain(path string, key []byte, fn func(Entry) error) (int, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
