@@ -134,6 +134,8 @@ the provider on the first real request.
 | `keybroker decoy create --label <t>` | Plants a decoy token; prints it once, stores only its hash. |
 | `keybroker decoy list` | Shows decoy labels and creation dates. |
 | `keybroker decoy remove <label>` | Deletes a decoy. |
+| `keybroker token add <service> --agent <name> [--cap N]` | Mints a per-agent token; prints it once, stores only its hash. |
+| `keybroker token revoke <service> --agent <name>` | Disables one token without affecting the others. |
 | `keybroker verify-audit` | Checks the audit log hasn't been edited. |
 | `keybroker verify-audit --show` | Same check, then prints the verified entries as a table. See [Reading the audit log](#reading-the-audit-log). |
 
@@ -179,6 +181,41 @@ asks for the vault passphrase, because both only read and write
 A running broker read the config at startup, so `create` and `remove` only
 take effect after you restart `keybroker run`.
 
+### Per-agent tokens
+
+A service starts with one token (the one `add` printed, called agent
+`default`). If several agents or scripts share a service, give each its own
+token so you can tell them apart in the audit log and disable one without
+breaking the rest:
+
+```bash
+./keybroker token add openai --agent pi --cap 2000
+./keybroker token revoke openai --agent pi     # pi stops; everything else keeps working
+```
+
+`token add` asks for the vault passphrase and prints the new `kb_` token
+once, with the service's env var and base URL. Only its SHA-256 hash is
+stored in `config.json`. `token add` and `token revoke` take effect after
+you restart `keybroker run`, like the decoy commands. A revoked token
+answers exactly what a wrong token answers, so the holder learns nothing;
+its name can never be reused.
+
+Caps combine. A request needs a free slot under the service's
+daily cap, which counts every token of the service, AND under its agent's
+own cap (`--cap`, 0 = no agent cap; the `default` token has none). A
+request refused by either cap moves neither counter.
+
+```bash
+$ ./keybroker list
+openai
+  upstream: https://api.openai.com (key pinned to this host)
+  ...
+  tokens:
+    pi      14 today, 2000/day
+    codex   3 today, service cap only
+    old     1 today, service cap only, revoked 2026-01-03
+```
+
 ### Reading the audit log
 
 An allowed request writes **two entries**: an `"decision":"allow"` line with
@@ -211,19 +248,23 @@ The `status` field means a different thing depending on the decision:
   contacted, and `reason` names the decoy label. In `verify-audit --show`
   the status prints under `BROKER` and `UPSTREAM` is `-`.
 
-`verify-audit --show` prints the verified entries with `BROKER` and
-`UPSTREAM` columns so the two kinds of status never sit in one column. Times
-print in your configured `timezone` (or the computer's zone).
+`verify-audit --show` prints the verified entries with `AGENT`, `BROKER`
+and `UPSTREAM` columns so the two kinds of status never sit in one column.
+The `AGENT` column names the per-agent token a request used (`default` for
+the original token); entries written before a token matched, and logs
+written before per-agent tokens existed, show `-`. Each audit entry also
+carries an `agent` field with the same value, empty when no token matched.
+Times print in your configured `timezone` (or the computer's zone).
 
 ```
 $ keybroker verify-audit --show
-SEQ  TIME                     SERVICE  METHOD  PATH                  DECISION  BROKER  UPSTREAM  REASON
-1    2026-01-02 09:14:03 PST  openai   GET     /v1/models            allow     -       -         -
-2    2026-01-02 09:14:03 PST  openai   GET     /v1/models            upstream  -       200       -
-3    2026-01-02 09:15:41 PST  openai   POST    /v1/chat/completions  allow     -       -         -
-4    2026-01-02 09:15:42 PST  openai   POST    /v1/chat/completions  upstream  -       401       -
-5    2026-01-02 09:16:02 PST  github   DELETE  /repos/acme/app       deny      403     -         blocked by policy: DELETE /repos/acme/app is not in this service's allow list
-6    2026-01-02 09:17:30 PST  openai   GET     /v1/models            decoy     401     -         decoy token used (label "old-env-file"); unknown service or bad token
+SEQ  TIME                     SERVICE  AGENT   METHOD  PATH                  DECISION  BROKER  UPSTREAM  REASON
+1    2026-01-02 09:14:03 PST  openai   default GET     /v1/models            allow     -       -         -
+2    2026-01-02 09:14:03 PST  openai   default GET     /v1/models            upstream  -       200       -
+3    2026-01-02 09:15:41 PST  openai   pi      POST    /v1/chat/completions  allow     -       -         -
+4    2026-01-02 09:15:42 PST  openai   pi      POST    /v1/chat/completions  upstream  -       401       -
+5    2026-01-02 09:16:02 PST  github   -       DELETE  /repos/acme/app       deny      403     -         blocked by policy: DELETE /repos/acme/app is not in this service's allow list
+6    2026-01-02 09:17:30 PST  openai   pi      GET     /v1/models            decoy     401     -         decoy token used (label "old-env-file"); unknown service or bad token
 ```
 
 Rows 1–2 are one allowed request: logged, then answered by the provider with
@@ -364,6 +405,17 @@ broker as a separate OS user. Both are on the roadmap.
   planted place, not what it did with the token.
 - **An older keybroker binary refuses a config that has decoys.** The `decoys`
   field is new; update before planting one, or an old `run` will not start.
+- **An older keybroker binary refuses a config that has per-agent tokens.**
+  The `agents` and `revoked` fields are new; update before minting one, or
+  an old `run` will not start.
+- **A revoked token keeps working until the broker restarts.** A running
+  broker read the config at startup, so `token revoke` only takes effect
+  after `keybroker run` restarts. Restart promptly after revoking a token
+  you believe leaked.
+- **The passphrase on `token add` is a speed bump, not a wall.** A process
+  running as you can edit `config.json` directly and add a token hash of
+  its choosing; that token works at the next `run`, like any config change.
+  The passphrase proves a human unlocked the vault, and nothing more.
 - **New services need a broker restart.** A lost phantom token means
   `add --replace`.
 - **`migrate-env` reads only the `.env` file you point it at.** Keys sitting
