@@ -14,11 +14,11 @@ Goal: a local tool that a developer can install in one command, that fixes the p
 - [x] The dry run shows the skip.
 - [x] Tests cover default host, custom host and missing base URL.
 
-### KB-002: Refuse secrets in `--format` (status: todo)
+### KB-002: Refuse secrets in `--format` (status: done)
 A user typed their real key into `--format`, which put it in shell history.
-- [ ] `add` rejects a `--format` value that does not contain `{secret}` exactly once, or that contains a long token-like string, before any prompt appears.
-- [ ] The error tells the user the key may now be in shell history and suggests rotating it.
-- [ ] Tests cover a valid format, a missing placeholder and an embedded key.
+- [x] `add` rejects a `--format` value that does not contain `{secret}` exactly once, or that contains a long token-like string, before any prompt appears.
+- [x] The error tells the user the key may now be in shell history and suggests rotating it.
+- [x] Tests cover a valid format, a missing placeholder and an embedded key.
 
 ### KB-003: Verify the key before saving it (status: todo)
 Bad keys slipped into the vault silently twice during testing.
