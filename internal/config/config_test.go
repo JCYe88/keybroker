@@ -300,6 +300,101 @@ func TestLocation(t *testing.T) {
 	}
 }
 
+// TestDecoyValidate proves the decoy rules in Validate: label shape (1 to
+// 64 bytes, printable ASCII, no edge spaces), unique labels, 64-lowercase-
+// hex hashes, unique hashes, and no collision with a service token hash.
+// A collision would let a decoy unlock a real service, so it must be
+// refused at load.
+func TestDecoyValidate(t *testing.T) {
+	withDecoy := func(d ...Decoy) *Config {
+		c := New()
+		s := *validService()
+		c.Services[s.Name] = &s
+		c.Decoys = d
+		return c
+	}
+	good := Decoy{Label: "old-env-file", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}
+	good2 := Decoy{Label: "scratch-pad", PhantomSHA256: strings.Repeat("c", 64), Created: "2026-01-02T03:04:05Z"}
+	// validService uses strings.Repeat("a", 64) as its PhantomSHA256.
+	serviceCollision := Decoy{Label: "collides", PhantomSHA256: strings.Repeat("a", 64), Created: "2026-01-02T03:04:05Z"}
+
+	cases := []struct {
+		name   string
+		decoys []Decoy
+		ok     bool
+	}{
+		{name: "good label", decoys: []Decoy{good}, ok: true},
+		{name: "64-byte label", decoys: []Decoy{{Label: strings.Repeat("x", 64), PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}, ok: true},
+		{name: "two distinct decoys", decoys: []Decoy{good, good2}, ok: true},
+		{name: "empty label", decoys: []Decoy{{Label: "", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "65-byte label", decoys: []Decoy{{Label: strings.Repeat("x", 65), PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "control byte", decoys: []Decoy{{Label: "old\x1benv", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "tab byte", decoys: []Decoy{{Label: "old\tenv", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "leading space", decoys: []Decoy{{Label: " old-env", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "trailing space", decoys: []Decoy{{Label: "old-env ", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "duplicate label", decoys: []Decoy{good, {Label: "old-env-file", PhantomSHA256: strings.Repeat("c", 64), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "short hash", decoys: []Decoy{{Label: "old-env-file", PhantomSHA256: strings.Repeat("b", 63), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "uppercase hash", decoys: []Decoy{{Label: "old-env-file", PhantomSHA256: strings.Repeat("B", 64), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "duplicate hash", decoys: []Decoy{good, {Label: "other-place", PhantomSHA256: strings.Repeat("b", 64), Created: "2026-01-02T03:04:05Z"}}},
+		{name: "decoy hash equals service hash", decoys: []Decoy{serviceCollision}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := withDecoy(tc.decoys...).Validate()
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("expected acceptance, got error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected rejection, got nil")
+			}
+		})
+	}
+}
+
+// TestConfigWithoutDecoysUnchanged proves the on-disk contract for configs
+// that have no decoys: the "decoys" key is omitted entirely, and a save
+// after a load writes the same bytes, so an old config round-trips and an
+// old keybroker binary reads the file.
+func TestConfigWithoutDecoysUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := New()
+	s := *validService()
+	c.Services[s.Name] = &s
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	first := mustRead(t, path)
+	if strings.Contains(string(first), "\"decoys\"") {
+		t.Errorf("config.json contains a decoys key:\n%s", first)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Decoys) != 0 {
+		t.Errorf("reloaded Decoys = %+v, want empty", loaded.Decoys)
+	}
+	if err := loaded.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	second := mustRead(t, path)
+	if string(second) != string(first) {
+		t.Errorf("round-tripped config differs:\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 // TestSavedConfigWithoutTimezoneHasNoKey proves a config without a timezone
 // survives Save then Load, and the saved file has no "timezone" key, so the
 // on-disk format stays a contract for old builds.
