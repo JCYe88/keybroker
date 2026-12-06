@@ -132,9 +132,45 @@ the provider on the first real request.
 | `keybroker remove <name>` | Deletes a service and its key. |
 | `keybroker add <name> --replace` | Rotates a key and issues a new phantom token. |
 | `keybroker verify-audit` | Checks the audit log hasn't been edited. |
+| `keybroker verify-audit --show` | Same check, then prints the verified entries as a table. See [Reading the audit log](#reading-the-audit-log). |
 
 Files live in `~/.keybroker/` (override with `KEYBROKER_HOME`): `config.json`,
 `vault.json`, `audit.log` and `usage.json`, all mode `0600` in a `0700` folder.
+
+### Reading the audit log
+
+`decision` is keybroker's verdict. The `status` field means a different thing
+depending on it:
+
+* **`"decision":"allow"`**: the request passed the rules, went upstream, and
+  `status` is the upstream's HTTP status, passed through unchanged. A line
+  like `"decision":"allow","status":401` means the provider rejected the
+  request (often a wrong or revoked key). keybroker did not fail open.
+* **`"decision":"deny"`**: `status` is the code keybroker returned itself and
+  the upstream was never contacted. One exception: `"reason":
+  "upstream request failed"` with status 502 means keybroker tried the call
+  and got no answer back.
+* **`"decision":"allow"` with `"reason": "response stream interrupted"`**:
+  the upstream accepted the request and the response body was cut off before
+  it finished streaming.
+
+`verify-audit --show` prints the verified entries with `BROKER` and
+`UPSTREAM` columns so the two kinds of status never sit in one column. Times
+print in your configured `timezone` (or the computer's zone).
+
+```
+$ keybroker verify-audit --show
+SEQ  TIME                     SERVICE  METHOD  PATH                  DECISION  BROKER  UPSTREAM  REASON
+1    2026-01-02 09:14:03 PST  openai   GET     /v1/models            allow     -       200       -
+2    2026-01-02 09:15:41 PST  openai   POST    /v1/chat/completions  allow     -       401       -
+3    2026-01-02 09:16:02 PST  github   DELETE  /repos/acme/app       deny      403     -         blocked by policy: DELETE /repos/acme/app is not in this service's allow list
+```
+
+Row 2 is the provider's 401, row 3 is keybroker's own 403. Paths longer than
+60 characters are cut with `…`. Fields that came from the agent's request
+(path, reason) print with terminal control characters escaped and
+backslashes doubled, so a crafted path cannot inject escape sequences into
+your terminal.
 
 ### Daily cap reset time
 
