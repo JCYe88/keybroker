@@ -9,6 +9,7 @@ import (
 
 	"keybroker/internal/broker"
 	"keybroker/internal/config"
+	"keybroker/internal/control"
 	"keybroker/internal/prompt"
 	"keybroker/internal/vault"
 )
@@ -126,27 +127,88 @@ func upstreamHost(upstream string) string {
 // the proof appears, and a broker started later simply starts unlocked.
 // Removing the lock file first keeps a request that lands between the two
 // writes from making the broker re-latch with no proof left to clear it.
+//
+// KB-012 adds one branch: when the control socket answers "sealed", the
+// broker is waiting for the passphrase itself. This command then sends the
+// passphrase over the socket (one prompt), and when the panic lock is also
+// on, says so and finishes with the proof flow in the same run.
 func cmdUnlock() error {
 	p, err := getPaths()
 	if err != nil {
 		return err
+	}
+	return unlockWithWriter(p, os.Stdout, prompt.Hidden)
+}
+
+// unlockWithWriter is cmdUnlock split for tests: w receives the output and
+// ask supplies the passphrase (the real one is prompt.Hidden). The sealed
+// branch (KB-012) sends the passphrase over the control socket; the
+// KB-009 proof flow is unchanged otherwise.
+func unlockWithWriter(p paths, w io.Writer, ask func(string) (string, error)) error {
+	// Probe the control socket before anything else. A missing socket or a
+	// non-sealed answer keeps the KB-009 proof flow unchanged; "sealed"
+	// takes the socket path.
+	if state, err := socketState(p.sock); err == nil && state == "sealed" {
+		return unlockSealedBroker(p, w, ask)
 	}
 	// Check the lock before prompting: no passphrase prompt when there is
 	// nothing to unlock, and a corrupted lock file fails with instructions
 	// instead of a wasted prompt.
 	if _, err := broker.ReadLock(p.lock); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			fmt.Println("keybroker is not locked.")
+			fmt.Fprintln(w, "keybroker is not locked.")
 			return nil
 		}
 		return fmt.Errorf("%w; a locked broker stays locked until it restarts. Delete the file (%s), then run `keybroker run`", err, p.lock)
 	}
 	fmt.Fprint(os.Stderr, "Vault passphrase: ")
-	pass, err := prompt.Hidden("")
+	pass, err := ask("")
 	if err != nil {
 		return err
 	}
-	return writeUnlockProof(p, pass)
+	return writeUnlockProofW(p, w, pass)
+}
+
+// unlockSealedBroker unseals a sealed broker over the control socket and,
+// when the panic lock is also on, clears it with the proof flow using the
+// same passphrase: one prompt for the whole command run.
+func unlockSealedBroker(p paths, w io.Writer, ask func(string) (string, error)) error {
+	locked := false
+	if _, err := broker.ReadLock(p.lock); err == nil {
+		locked = true
+	}
+	fmt.Fprint(os.Stderr, "Vault passphrase: ")
+	pass, err := ask("")
+	if err != nil {
+		return err
+	}
+	resp, err := control.Send(p.sock, control.Request{Op: control.OpUnlock, Passphrase: pass})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return errors.New(resp.Error)
+	}
+	fmt.Fprintln(w, "Broker unsealed. It serves requests now.")
+	if !locked {
+		return nil
+	}
+	fmt.Fprintln(w, "The panic lock is still on: requests stay refused with 423 until the proof below clears it.")
+	return writeUnlockProofW(p, w, pass)
+}
+
+// socketState asks the broker's status over the control socket. An error
+// means no sealed broker is answering; the caller falls back to the
+// KB-009 proof flow.
+func socketState(sock string) (string, error) {
+	resp, err := control.Send(sock, control.Request{Op: control.OpStatus})
+	if err != nil {
+		return "", err
+	}
+	if !resp.OK {
+		return "", errors.New(resp.Error)
+	}
+	return resp.State, nil
 }
 
 // writeUnlockProof verifies the passphrase against the vault and, on
@@ -160,10 +222,16 @@ func cmdUnlock() error {
 // a `keybroker run` restart clears. Split from cmdUnlock so tests call it
 // directly instead of swapping stdin (like mintAgentToken).
 func writeUnlockProof(p paths, pass string) error {
+	return writeUnlockProofW(p, os.Stdout, pass)
+}
+
+// writeUnlockProofW is writeUnlockProof with an injectable writer so the
+// sealed-unlock path can print through the test's buffer.
+func writeUnlockProofW(p paths, w io.Writer, pass string) error {
 	rec, err := broker.ReadLock(p.lock)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			fmt.Println("keybroker is not locked.")
+			fmt.Fprintln(w, "keybroker is not locked.")
 			return nil
 		}
 		return fmt.Errorf("%w; a locked broker stays locked until it restarts. Delete the file (%s), then run `keybroker run`", err, p.lock)
@@ -183,6 +251,6 @@ func writeUnlockProof(p paths, pass string) error {
 	if err := broker.WriteUnlock(p.unlock, proof); err != nil {
 		return fmt.Errorf("write unlock proof: %w; the lock file is already removed, so restart the broker with `keybroker run` to clear the lock", err)
 	}
-	fmt.Println("keybroker unlocked. A running broker picks this up on its next request.")
+	fmt.Fprintln(w, "keybroker unlocked. A running broker picks this up on its next request.")
 	return nil
 }

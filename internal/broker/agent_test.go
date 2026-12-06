@@ -174,7 +174,7 @@ func TestAgentTokenWrongService(t *testing.T) {
 	if err := h.cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	h.b = New(h.cfg, map[string]string{"openai": realKey, "github": realKey}, mustAudit(t, h), h.b.usage, h.upstream.Client().Transport)
+	h.b = New(h.cfg, map[string]string{"openai": realKey, "github": realKey}, mustAudit(t, h), h.b.UsageNow(), h.upstream.Client().Transport)
 
 	agentRec := h.do("GET", "/s/github/v1/models", map[string]string{"Authorization": "Bearer " + agentTok})
 	unkRec := h.do("GET", "/s/github/v1/models", map[string]string{"Authorization": "Bearer " + randomTok})
@@ -218,7 +218,7 @@ func TestRevokedTokenDenied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := h.b.usage.Today("openai", time.Now())
+	before := h.b.UsageNow().Today("openai", time.Now())
 
 	for _, tc := range []struct{ name, tok, reason, agent string }{
 		{"revoked agent", revokedTok, `revoked token (agent "pi")`, "pi"},
@@ -234,7 +234,7 @@ func TestRevokedTokenDenied(t *testing.T) {
 	if h.hits.Load() != 0 {
 		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
 	}
-	if after := h.b.usage.Today("openai", time.Now()); after != before {
+	if after := h.b.UsageNow().Today("openai", time.Now()); after != before {
 		t.Errorf("usage counter moved from %d to %d, revoked requests must not charge the cap", before, after)
 	}
 
@@ -290,10 +290,10 @@ func TestAgentCap(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "daily request cap reached for this agent") {
 		t.Errorf("body = %s, want the agent cap message", rec.Body)
 	}
-	if got := h.b.usage.Today("openai", time.Now()); got != 2 {
+	if got := h.b.UsageNow().Today("openai", time.Now()); got != 2 {
 		t.Errorf("service count = %d, want 2", got)
 	}
-	if got := h.b.usage.TodayAgent("openai", "pi", time.Now()); got != 2 {
+	if got := h.b.UsageNow().TodayAgent("openai", "pi", time.Now()); got != 2 {
 		t.Errorf("agent count = %d, want 2", got)
 	}
 	if h.hits.Load() != 2 {
@@ -354,7 +354,7 @@ func TestDecoyWithAgentToken(t *testing.T) {
 	h := newHarness(t, nil, nil)
 	tok := h.addAgent("pi", 0)
 	decoy := h.addDecoy("old-env-file")
-	before := h.b.usage.Today("openai", time.Now())
+	before := h.b.UsageNow().Today("openai", time.Now())
 
 	rec := h.do("GET", "/s/openai/v1/models", map[string]string{
 		"Authorization": "Bearer " + tok,
@@ -366,7 +366,7 @@ func TestDecoyWithAgentToken(t *testing.T) {
 	if h.hits.Load() != 0 {
 		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
 	}
-	if after := h.b.usage.Today("openai", time.Now()); after != before {
+	if after := h.b.UsageNow().Today("openai", time.Now()); after != before {
 		t.Errorf("usage counter moved from %d to %d, a decoy request must not charge the cap", before, after)
 	}
 	entries := h.auditEntries(t)

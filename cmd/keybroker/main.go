@@ -20,9 +20,11 @@ import (
 	"keybroker/internal/audit"
 	"keybroker/internal/broker"
 	"keybroker/internal/config"
+	"keybroker/internal/control"
 	"keybroker/internal/envfile"
 	"keybroker/internal/fsutil"
 	"keybroker/internal/prompt"
+	"keybroker/internal/service"
 	"keybroker/internal/vault"
 
 	// Embeds the IANA time zone database so config.Load validates timezone
@@ -44,9 +46,11 @@ Usage:
   keybroker decoy remove <label>      Delete a decoy
   keybroker token add <service>       Mint a named per-agent token; --agent <name> [--cap N]
   keybroker token revoke <service>    Disable one token; --agent <name> (default = original token)
-  keybroker run                       Start the local broker (asks for the passphrase)
+  keybroker run [--sealed]           Start the broker; --sealed waits for keybroker unlock
   keybroker lock                      Panic button: deny every request (423) until unlock
-  keybroker unlock                    Clear the lock; asks for the vault passphrase
+  keybroker unlock                    Clear the lock, or unseal a sealed broker
+  keybroker reload                    Re-read config and vault without restarting
+  keybroker service install|uninstall Start at login on macOS (writes a launchd plist)
   keybroker verify-audit [--show]     Check the audit log; --show prints the entries as a table
 
 Presets: openai, anthropic, github (read-only by default), openai-compatible (self-hosted; needs --upstream)
@@ -96,7 +100,9 @@ var commands = map[string]func([]string) error{
 	"token":        cmdToken,
 	"lock":         func([]string) error { return cmdLock() },
 	"unlock":       func([]string) error { return cmdUnlock() },
-	"run":          func([]string) error { return cmdRun() },
+	"run":          func(args []string) error { return run(args) },
+	"reload":       func([]string) error { return cmdReload() },
+	"service":      cmdService,
 	"verify-audit": cmdVerifyAudit,
 }
 
@@ -108,7 +114,7 @@ func dispatch(name string, args []string) error {
 	return fmt.Errorf("unknown command %q (try: keybroker help)", name)
 }
 
-type paths struct{ dir, config, vault, audit, usage, lock, unlock string }
+type paths struct{ dir, config, vault, audit, usage, lock, unlock, sock string }
 
 func getPaths() (paths, error) {
 	dir := os.Getenv("KEYBROKER_HOME")
@@ -127,6 +133,7 @@ func getPaths() (paths, error) {
 		usage:  filepath.Join(dir, "usage.json"),
 		lock:   filepath.Join(dir, "lock"),
 		unlock: filepath.Join(dir, "unlock"),
+		sock:   filepath.Join(dir, "broker.sock"),
 	}, nil
 }
 
@@ -642,10 +649,28 @@ func cmdRemove(args []string) error {
 	return nil
 }
 
-func cmdRun() error {
+// run starts the broker. Plain `keybroker run` keeps its terminal
+// behavior: prompt for the passphrase, run the startup checks, serve.
+// `keybroker run --sealed` (what the launchd job runs) skips the prompt:
+// it loads and validates config.json, opens the HTTP listener and the
+// control socket, and denies every request with 423 until `keybroker
+// unlock` sends the passphrase over the socket. Threat: a broker started
+// at login has no terminal; it must never forward a request before the
+// owner proves they know the passphrase.
+func run(args []string) error {
+	sealed := false
+	for _, a := range args {
+		if a != "--sealed" {
+			return fmt.Errorf("unknown flag %q for run; usage: keybroker run [--sealed]", a)
+		}
+		sealed = true
+	}
 	p, err := getPaths()
 	if err != nil {
 		return err
+	}
+	if sealed {
+		return runSealed(p)
 	}
 	cfg, v, err := loadAll(p)
 	if err != nil {
@@ -683,6 +708,14 @@ func cmdRun() error {
 	if lk.Locked() {
 		fmt.Println("keybroker is LOCKED; run keybroker unlock")
 	}
+	// The control socket opens on a plain run too (KB-012) so `keybroker
+	// reload` works without a restart. Unlock refuses on an unsealed
+	// broker; status answers the CLI's sealed check.
+	cs, err := control.Listen(p.sock, &controlHandler{b: b, p: p, stderr: os.Stderr})
+	if err != nil {
+		return err
+	}
+	defer cs.Close()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           b,
@@ -700,6 +733,7 @@ func cmdRun() error {
 			fmt.Fprintln(os.Stderr, "error: graceful shutdown failed:", err)
 		}
 	}()
+	go cs.Serve() // exits when Close runs at shutdown
 	fmt.Printf("keybroker listening on http://%s (loopback only). Ctrl+C to stop.\n", cfg.Listen)
 	for _, n := range cfg.Names() {
 		fmt.Printf("  %-12s -> %s\n", n, cfg.Services[n].Upstream)
@@ -708,6 +742,97 @@ func cmdRun() error {
 		return err
 	}
 	return nil
+}
+
+// runSealed starts the broker without reading the passphrase (KB-012).
+// It loads and validates config.json (a broken config must fail startup,
+// not surface later as a mystery 423), opens the control socket, opens the
+// HTTP listener, and prints one stderr line. Every proxy request gets 423
+// with no audit entry until `keybroker unlock` completes.
+func runSealed(p paths) error {
+	cfg, err := config.Load(p.config)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("not initialised yet: run `keybroker init` first")
+		}
+		return err
+	}
+	b := broker.NewSealed(cfg, nil)
+	cs, err := control.Listen(p.sock, &controlHandler{b: b, p: p, stderr: os.Stderr})
+	if err != nil {
+		return err
+	}
+	defer cs.Close()
+	srv := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           b,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shut); err != nil {
+			fmt.Fprintln(os.Stderr, "error: graceful shutdown failed:", err)
+		}
+	}()
+	go cs.Serve()
+	fmt.Fprintln(os.Stderr, "keybroker: started sealed; run keybroker unlock")
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// cmdReload asks a running broker to re-read config.json and the vault
+// (KB-012). It prompts for the passphrase because the broker needs it to
+// open the vault; nothing is stored. A sealed broker answers with the
+// sealed message and the command exits with that error.
+func cmdReload() error {
+	p, err := getPaths()
+	if err != nil {
+		return err
+	}
+	// Probe the status first so a missing broker fails with a clear message
+	// instead of a wasted passphrase prompt.
+	if state, err := socketState(p.sock); err != nil {
+		return fmt.Errorf("cannot reach the broker (%w); start it with `keybroker run` first", err)
+	} else if state == "sealed" {
+		return errors.New(broker.SealedMessage)
+	}
+	fmt.Fprint(os.Stderr, "Vault passphrase: ")
+	pass, err := prompt.Hidden("")
+	if err != nil {
+		return err
+	}
+	resp, err := control.Send(p.sock, control.Request{Op: control.OpReload, Passphrase: pass})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return errors.New(resp.Error)
+	}
+	fmt.Println("Reloaded. New services work immediately; removed services stop working.")
+	return nil
+}
+
+// cmdService dispatches `keybroker service install|uninstall` (KB-012).
+func cmdService(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: keybroker service install|uninstall")
+	}
+	switch args[0] {
+	case "install":
+		return service.Install()
+	case "uninstall":
+		return service.Uninstall()
+	default:
+		return fmt.Errorf("unknown service command %q; use: keybroker service install|uninstall", args[0])
+	}
 }
 
 func cmdVerifyAudit(args []string) error {

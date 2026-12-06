@@ -42,16 +42,64 @@ var dropResponseHeaders = []string{
 	"Trailer", "Transfer-Encoding", "Upgrade",
 }
 
-// Broker implements http.Handler.
+// setLock replaces the panic-button lock under the runtime mutex (KB-012).
+func (b *Broker) setLock(l *Lock) {
+	b.mu.Lock()
+	b.rt.lock = l
+	b.mu.Unlock()
+}
+
+// setAudit replaces the audit log under the runtime mutex. Tests use it to
+// swap in a deliberately broken log.
+func (b *Broker) setAudit(l *audit.Log) {
+	b.mu.Lock()
+	b.rt.audit = l
+	b.mu.Unlock()
+}
+
+// setUsage replaces the usage counters under the runtime mutex. Tests only.
+func (b *Broker) setUsage(u *Usage) {
+	b.mu.Lock()
+	b.rt.usage = u
+	b.mu.Unlock()
+}
+
+// snapshot returns the request-path state as one consistent copy. The
+// caller uses it for the whole request, so a concurrent unseal or reload
+// cannot change what a decision sees halfway through.
+func (b *Broker) snapshot() runtime {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.rt
+}
+
+// SealedMessage is the one 423 body a sealed broker returns, and the error
+// text a reload answers on a sealed broker. It is a contract string: the
+// control CLI, the README and the tests match on it.
+const SealedMessage = "broker sealed: run keybroker unlock"
+
+// runtime is the request-path state that unseal and reload replace as one
+// unit (KB-012). A request takes one snapshot at the top of ServeHTTP and
+// uses it for its whole life, so a reload landing mid-request cannot mix
+// old and new config inside one decision: requests in flight finish on the
+// state they started with, and new requests see the new one.
+type runtime struct {
+	cfg     *config.Config
+	secrets map[string]string
+	audit   *audit.Log
+	usage   *Usage
+	lock    *Lock // panic button; nil skips the check (tests only; cmdRun always sets one)
+	sealed  bool  // started with `run --sealed` and not yet unsealed (KB-012)
+}
+
+// Broker implements http.Handler. Everything a request decision reads lives
+// in rt under mu; the remaining fields are fixed at construction.
 type Broker struct {
-	cfg       *config.Config
-	secrets   map[string]string
-	audit     *audit.Log
-	usage     *Usage
+	mu        sync.Mutex
+	rt        runtime
 	transport http.RoundTripper
 	allowHost map[string]bool
 	now       func() time.Time
-	lock      *Lock // panic button; nil skips the check (tests only; cmdRun always sets one)
 
 	stderr   io.Writer // where the one-time audit failure line goes; defaults to os.Stderr
 	failOnce sync.Once // prints the audit failure line only on the first failure
@@ -70,10 +118,12 @@ func New(cfg *config.Config, secrets map[string]string, log *audit.Log, usage *U
 	}
 	_, port, _ := net.SplitHostPort(cfg.Listen) // cfg.Listen passed config.Validate, which requires host:port
 	return &Broker{
-		cfg:       cfg,
-		secrets:   secrets,
-		audit:     log,
-		usage:     usage,
+		rt: runtime{
+			cfg:     cfg,
+			secrets: secrets,
+			audit:   log,
+			usage:   usage,
+		},
 		transport: transport,
 		// Only exact loopback Host headers are accepted. This blocks DNS
 		// rebinding, where a malicious web page points its own domain at 127.0.0.1.
@@ -88,7 +138,92 @@ func New(cfg *config.Config, secrets map[string]string, log *audit.Log, usage *U
 // agent or leaked token must stop working the moment the owner runs
 // `keybroker lock`, without a broker restart. Production always calls this;
 // a nil lock skips the check so existing unit tests keep compiling.
-func (b *Broker) SetLock(l *Lock) { b.lock = l }
+func (b *Broker) SetLock(l *Lock) { b.setLock(l) }
+
+// NewSealed builds a broker that starts sealed (KB-012): the listener is
+// open, but no vault, audit log or usage is loaded, and every request is
+// refused with 423 until Unseal swaps a validated runtime in. Threat: a
+// broker started at login by launchd has no terminal to ask for the
+// passphrase; it must deny everything until the owner proves they know it
+// over the control socket.
+func NewSealed(cfg *config.Config, transport http.RoundTripper) *Broker {
+	if transport == nil {
+		transport = DefaultTransport()
+	}
+	_, port, _ := net.SplitHostPort(cfg.Listen)
+	return &Broker{
+		rt:        runtime{cfg: cfg, sealed: true},
+		transport: transport,
+		// Same loopback-only Host allow list as New.
+		allowHost:   map[string]bool{cfg.Listen: true, "localhost:" + port: true},
+		spendWarned: map[string]bool{},
+		now:         time.Now,
+		stderr:      os.Stderr,
+	}
+}
+
+// Unseal swaps a fully validated runtime in and clears the sealed state
+// (KB-012). The caller must have run every startup check before calling:
+// the sealed state stays until then, and a failed unseal changes nothing.
+// The swap is one assignment under the mutex, so no request ever sees half
+// of the new state.
+func (b *Broker) Unseal(cfg *config.Config, secrets map[string]string, log *audit.Log, u *Usage, l *Lock) {
+	b.mu.Lock()
+	b.rt = runtime{cfg: cfg, secrets: secrets, audit: log, usage: u, lock: l}
+	b.mu.Unlock()
+}
+
+// ReloadRuntime atomically replaces the config and secrets, carrying the
+// audit log, usage counters and panic-button lock over unchanged (KB-012).
+// A failed reload never calls this, so the old state keeps serving. Threat:
+// config.json can be edited by anything with write access to the home
+// directory; only a reload that opens the vault with the right passphrase
+// puts the edited config into service.
+func (b *Broker) ReloadRuntime(cfg *config.Config, secrets map[string]string) {
+	b.mu.Lock()
+	b.rt.cfg = cfg
+	b.rt.secrets = secrets
+	b.mu.Unlock()
+}
+
+// Sealed reports whether the broker is still sealed. The control CLI and
+// tests use it; ServeHTTP reads the flag from its own snapshot.
+func (b *Broker) Sealed() bool { return b.snapshot().sealed }
+
+// Status reports the broker state for the control socket's status op,
+// which needs no passphrase and returns one word: "sealed", "running" or
+// "locked". The locked check only looks at whether the KB-009 lock file
+// exists: status is a pure read and must not trip the in-memory latch or
+// print anything.
+func (b *Broker) Status(lockPath string) string {
+	snap := b.snapshot()
+	if snap.sealed {
+		return "sealed"
+	}
+	if _, err := os.Stat(lockPath); err == nil {
+		return "locked"
+	}
+	return "running"
+}
+
+// AuditNow returns the current audit log so a reload can carry it over.
+func (b *Broker) AuditNow() *audit.Log { return b.snapshot().audit }
+
+// ListenAddr returns the listen address of the current config. The reload
+// op compares it against the new config's address: the HTTP listener is
+// already bound, so it cannot move without a restart.
+func (b *Broker) ListenAddr() string { return b.snapshot().cfg.Listen }
+
+// SecretsNow returns the current secrets map so tests can assert what a
+// reload or unseal put into service.
+func (b *Broker) SecretsNow() map[string]string { return b.snapshot().secrets }
+
+// UsageNow returns the current usage counters so a reload can carry them
+// over, and so tests can read a counter after a request.
+func (b *Broker) UsageNow() *Usage { return b.snapshot().usage }
+
+// LockNow returns the current panic-button lock, or nil.
+func (b *Broker) LockNow() *Lock { return b.snapshot().lock }
 
 // DefaultTransport ignores proxy environment variables on purpose, so a
 // tampered HTTPS_PROXY cannot reroute requests that carry real secrets.
@@ -101,6 +236,18 @@ func DefaultTransport() *http.Transport {
 }
 
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	st := b.snapshot()
+
+	// Sealed check first, before the decoy scan (KB-012). A sealed broker
+	// holds no vault and no audit key, so it writes no audit entry at all:
+	// the refusal leaves no trace in the log until the owner unlocks.
+	// Threat: a broker started at login must deny everything until the
+	// passphrase arrives over the control socket.
+	if st.sealed {
+		writeError(w, http.StatusLocked, SealedMessage)
+		return
+	}
+
 	// Scan for decoy tokens before anything else, so a decoy request is
 	// always marked even when a later check refuses the request first (a
 	// bad Host header, a failed audit log). Threat: a decoy planted where
@@ -113,7 +260,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// never let a real key leave the machine. This defends against a full
 	// disk, a deleted or unrewritable log file, or any write failure: the
 	// broker keeps serving only while every decision is logged.
-	if b.audit == nil || b.audit.Err() != nil {
+	if st.audit == nil || st.audit.Err() != nil {
 		if decoyHit != nil {
 			// The alert is the point of a decoy: the user must learn the
 			// planted token was read even while the log is broken and the
@@ -144,7 +291,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// status and message), so the caller learns nothing new; the
 			// decoy decision and the alert go to the log and stderr only.
 			entry.Decision, entry.Reason, entry.Status = "decoy", fmt.Sprintf("decoy token used (label %q); %s", decoyHit.Label, auditReason), status
-			if err := b.log(entry); err != nil {
+			if err := st.log(b, entry); err != nil {
 				b.noteAuditFailure(err)
 			}
 			b.alertDecoy(r.Method, decoyHit.Label, serviceFromPath(r))
@@ -152,13 +299,13 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		entry.Decision, entry.Reason, entry.Status = "deny", auditReason, status
-		if err := b.log(entry); err != nil {
+		if err := st.log(b, entry); err != nil {
 			b.noteAuditFailure(err)
 		}
 		writeError(w, status, reason)
 	}
 
-	if b.lock != nil && b.lock.Locked() {
+	if st.lock != nil && st.lock.Locked() {
 		// Panic button (KB-009): the owner locked the broker. Every
 		// request is refused, before any other check runs, so a stolen
 		// phantom token stops working without a restart. The audit log
@@ -187,8 +334,8 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusBadRequest, "path must look like /s/<service>/<path> with no encoded slashes, dot segments or empty segments")
 		return
 	}
-	svc, exists := b.cfg.Services[name]
-	secret := b.secrets[name]
+	svc, exists := st.cfg.Services[name]
+	secret := st.secrets[name]
 	if !exists || secret == "" {
 		deny(http.StatusUnauthorized, "unknown service or bad token")
 		return
@@ -268,7 +415,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny(denyStatus, denyMsg)
 			return
 		}
-		refusal, err := b.usage.CheckSpend(name, serviceCapMicro, usageAgent, agentCapMicro, b.now())
+		refusal, err := st.usage.CheckSpend(name, serviceCapMicro, usageAgent, agentCapMicro, b.now())
 		if err != nil {
 			deny(http.StatusInternalServerError, "could not record usage")
 			return
@@ -283,7 +430,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		spendCap = priceCap{priced: priced}
 	}
-	refusal, err := b.usage.TakeBoth(name, svc.DailyRequestCap, usageAgent, agentCap, b.now())
+	refusal, err := st.usage.TakeBoth(name, svc.DailyRequestCap, usageAgent, agentCap, b.now())
 	if err != nil {
 		deny(http.StatusInternalServerError, "could not record usage")
 		return
@@ -334,7 +481,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// would let unlimited unlogged calls through. This sits after the request
 	// is built so a request that fails to build logs only a deny.
 	entry.Decision = "allow"
-	if err := b.log(entry); err != nil {
+	if err := st.log(b, entry); err != nil {
 		b.noteAuditFailure(err)
 		writeError(w, http.StatusServiceUnavailable, auditUnavailable)
 		return
@@ -347,7 +494,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		upstream := entry
 		upstream.Decision = "upstream"
 		upstream.Status, upstream.Reason = http.StatusBadGateway, "upstream request failed"
-		if lerr := b.log(upstream); lerr != nil {
+		if lerr := st.log(b, upstream); lerr != nil {
 			b.noteAuditFailure(lerr)
 		}
 		writeError(w, http.StatusBadGateway, "upstream request failed")
@@ -399,7 +546,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Post-response write: a failure here cannot change what the client
 	// already received, it only trips the stop for later requests.
-	if lerr := b.log(entry); lerr != nil {
+	if lerr := st.log(b, entry); lerr != nil {
 		b.noteAuditFailure(lerr)
 	}
 }
@@ -588,15 +735,16 @@ func (b *Broker) chargeResponse(service, agent string, priced *pricedModel, acc 
 		cost, costKnown = costMicroUSD(usage, priced.inputMicro, priced.outputMicro)
 	}
 	twoXx := status >= 200 && status < 300
+	usageTracker := b.UsageNow()
 	switch {
 	case twoXx && !costKnown:
-		if err := b.usage.MarkSpendBlocked(service, b.now()); err != nil {
+		if err := usageTracker.MarkSpendBlocked(service, b.now()); err != nil {
 			fmt.Fprintf(b.stderr, "keybroker: could not persist the spend block for service %q: %v. Requests to this service are refused until the usage file is writable again.\n", service, err)
 		}
 		entry.Reason = "cost unknown"
 		b.warnCostUnknown(service)
 	case costKnown && cost > 0:
-		if err := b.usage.ChargeSpend(service, agent, cost, b.now()); err != nil {
+		if err := usageTracker.ChargeSpend(service, agent, cost, b.now()); err != nil {
 			fmt.Fprintf(b.stderr, "keybroker: could not persist today's spend for service %q: %v. Later requests are refused until the usage file is writable again; check its permissions.\n", service, err)
 		}
 		entry.CostMicroUSD = cost
@@ -610,7 +758,7 @@ func (b *Broker) chargeResponse(service, agent string, priced *pricedModel, acc 
 // must be visible, but a runaway agent hammering it must not flood the
 // terminal.
 func (b *Broker) warnCostUnknown(service string) {
-	key := service + "|" + b.usage.DayKey(b.now())
+	key := service + "|" + b.UsageNow().DayKey(b.now())
 	b.spendWarnMu.Lock()
 	defer b.spendWarnMu.Unlock()
 	if b.spendWarned[key] {
@@ -624,11 +772,11 @@ func (b *Broker) warnCostUnknown(service string) {
 // nil. ServeHTTP refuses every request before this point when the audit log
 // is nil or has failed, so a nil log here is unreachable; the error keeps
 // that call fail closed instead of panicking.
-func (b *Broker) log(e audit.Entry) error {
-	if b.audit == nil {
+func (st runtime) log(b *Broker, e audit.Entry) error {
+	if st.audit == nil {
 		return fmt.Errorf("audit log unavailable: no audit log configured")
 	}
-	if err := b.audit.Append(e); err != nil {
+	if err := st.audit.Append(e); err != nil {
 		return fmt.Errorf("audit log unavailable: %w", err)
 	}
 	return nil
@@ -729,11 +877,12 @@ func trimBearer(v string) string {
 // planted token must trip the tripwire whichever header or value it lands
 // in.
 func (b *Broker) scanDecoy(r *http.Request) *config.Decoy {
-	if len(b.cfg.Decoys) == 0 {
+	st := b.snapshot()
+	if len(st.cfg.Decoys) == 0 {
 		return nil
 	}
 	headers := []string{"Authorization", "X-Api-Key"}
-	for _, s := range b.cfg.Services {
+	for _, s := range st.cfg.Services {
 		if s != nil {
 			headers = append(headers, s.AuthHeader)
 		}
@@ -745,7 +894,7 @@ func (b *Broker) scanDecoy(r *http.Request) *config.Decoy {
 			if v == "" {
 				continue
 			}
-			if m := MatchDecoy(v, b.cfg.Decoys); m != nil {
+			if m := MatchDecoy(v, st.cfg.Decoys); m != nil {
 				match = m // keep scanning: the last match wins, so nothing later can hide a decoy
 			}
 		}

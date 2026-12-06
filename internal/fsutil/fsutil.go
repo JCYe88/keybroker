@@ -56,3 +56,15 @@ func CheckPrivate(path string) error {
 	}
 	return nil
 }
+
+// CheckOwnedByUser refuses to continue if path is not owned by the current
+// user. Threat: a directory owned by another user could be swapped or
+// pre-seeded by that user, so the control socket must only live in a home
+// directory the broker's own user owns. Windows ownership is not checked by
+// this prototype.
+func CheckOwnedByUser(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return checkOwnedByUser(path)
+}
