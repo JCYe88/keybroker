@@ -246,6 +246,7 @@ func TestConfigTimezoneValidation(t *testing.T) {
 		{name: "unknown zone", tz: "Mars/Olympus"},
 		{name: "Local", tz: "Local"},
 		{name: "parent segment", tz: "../../etc/passwd"},
+		{name: "mid-name parent segment", tz: "America/../../etc/passwd"},
 		{name: "absolute path", tz: "/etc/localtime"},
 		{name: "trailing newline", tz: "America/Los_Angeles\n"},
 		{name: "escape byte", tz: "America/Los_Angeles\x1b"},

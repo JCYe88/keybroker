@@ -238,14 +238,20 @@ func (c *Config) Save(path string) error {
 	return fsutil.WriteFileAtomic(path, append(raw, '\n'))
 }
 
-// checkTimezone validates the optional timezone field. It refuses "Local",
-// path-like values and anything time.LoadLocation cannot load as an IANA
-// name, so the broker refuses to start on a bad value instead of running with
-// an unexpected reset time. The path-like check runs before LoadLocation,
-// which would read absolute paths as zoneinfo files: an attacker who can edit
-// config.json must not be able to make keybroker open files outside the time
-// zone database. "Local" is refused because its meaning depends on TZ and
-// other environment state; removing the field selects the computer's zone.
+// checkTimezone validates the optional timezone field so the broker refuses
+// to start on a bad value instead of running with an unexpected reset time.
+// The checks run in order:
+//   - "" passes: the computer's zone is the default (see Location).
+//   - "Local" is refused because its meaning depends on TZ and other
+//     environment state; removing the field selects the computer's zone.
+//   - A leading "/" and any ".." segment are refused before LoadLocation runs.
+//     Go's time.LoadLocation also rejects those shapes, but keybroker does not
+//     depend on that: the value must never reach code that resolves file
+//     paths, whatever a future Go version does with them.
+//   - Every byte must be a letter, digit or one of / _ + - . :, which rejects
+//     control bytes (a newline would let a config edit hide what zone is set)
+//     and any character that cannot appear in an IANA name.
+//   - Anything time.LoadLocation cannot load as an IANA zone name is refused.
 func checkTimezone(tz string) error {
 	if tz == "" {
 		return nil
@@ -253,18 +259,30 @@ func checkTimezone(tz string) error {
 	if tz == "Local" {
 		return errors.New(`timezone "Local" is not a time zone name; remove the timezone field to use this computer's time zone`)
 	}
-	for i := 0; i < len(tz); i++ {
-		if !tzByteOK(tz[i]) {
-			return fmt.Errorf("timezone %q is not a known IANA time zone name such as \"America/Los_Angeles\"; fix it or remove the field to use this computer's time zone", tz)
+	if tz[0] == '/' {
+		return errBadTimezone(tz)
+	}
+	for _, seg := range strings.Split(tz, "/") {
+		if seg == ".." {
+			return errBadTimezone(tz)
 		}
 	}
-	if strings.HasPrefix(tz, ".") {
-		return fmt.Errorf("timezone %q is not a known IANA time zone name such as \"America/Los_Angeles\"; fix it or remove the field to use this computer's time zone", tz)
+	for i := 0; i < len(tz); i++ {
+		if !tzByteOK(tz[i]) {
+			return errBadTimezone(tz)
+		}
 	}
 	if _, err := time.LoadLocation(tz); err != nil {
-		return fmt.Errorf("timezone %q is not a known IANA time zone name such as \"America/Los_Angeles\"; fix it or remove the field to use this computer's time zone", tz)
+		return errBadTimezone(tz)
 	}
 	return nil
+}
+
+// errBadTimezone is the single rejection message for checkTimezone. Unlike
+// the CheckAuthFormat errors it quotes the rejected value: a timezone name
+// cannot hold a secret, and the user needs to see which field value failed.
+func errBadTimezone(tz string) error {
+	return fmt.Errorf("timezone %q is not a known IANA time zone name such as \"America/Los_Angeles\"; fix it or remove the field to use this computer's time zone", tz)
 }
 
 // tzByteOK reports whether c can appear in an IANA time zone name.
