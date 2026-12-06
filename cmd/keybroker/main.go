@@ -509,11 +509,16 @@ func serviceCapWord(capN int) string {
 // token is disabled. A revoked token's count still prints: the running
 // broker may have charged it before the restart that applies the revoke.
 func agentTokenLine(service string, a config.AgentToken, u *broker.Usage, now time.Time) string {
-	count := u.TodayAgent(service, a.Name, now)
+	line := fmt.Sprintf("    %s\t%d today, ", a.Name, u.TodayAgent(service, a.Name, now))
 	if a.DailyRequestCap > 0 {
-		return fmt.Sprintf("    %s\t%d today, %d/day\n", a.Name, count, a.DailyRequestCap)
+		line += strconv.Itoa(a.DailyRequestCap) + "/day"
+	} else {
+		line += "service cap only"
 	}
-	return fmt.Sprintf("    %s\t%d today, service cap only\n", a.Name, count)
+	if a.Revoked != "" {
+		line += ", revoked " + revokedDate(a.Revoked)
+	}
+	return line + "\n"
 }
 
 // capsResetLine is the `list` header line telling the user when daily caps

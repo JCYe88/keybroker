@@ -34,7 +34,21 @@ func Hidden(label string) (string, error) {
 	} else if runtime.GOOS == "windows" {
 		fmt.Fprint(os.Stderr, "(warning: input may be visible) ")
 	}
-	line, err := stdin.ReadString('\n')
+	return readLine()
+}
+
+// readLine reads one line. On a terminal it uses the package-level buffered
+// stdin; when stdin is not a terminal it reads the current os.Stdin, so a
+// caller that swaps os.Stdin for the life of one command (the test suite
+// feeding a passphrase) is not stuck with a reader captured at init.
+func readLine() (string, error) {
+	var r *bufio.Reader
+	if isTerminal() {
+		r = stdin
+	} else {
+		r = bufio.NewReader(os.Stdin)
+	}
+	line, err := r.ReadString('\n')
 	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
 		return "", fmt.Errorf("read input: %w", err)
 	}

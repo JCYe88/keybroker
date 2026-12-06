@@ -83,6 +83,7 @@ func cmdTokenAdd(args []string) error {
 		return err
 	}
 	printAgentToken(cfg, svc, *agent, token)
+	fmt.Println(restartLine)
 	return nil
 }
 
@@ -161,8 +162,12 @@ func cmdTokenRevoke(args []string) error {
 	if *agent == "" {
 		return errors.New("usage: keybroker token revoke <service> --agent <name>; the agent name is required")
 	}
-	if err := config.CheckAgentName(*agent); err != nil {
-		return err
+	// "default" names the service's original token and is the one name
+	// revoke accepts that CheckAgentName would otherwise reserve.
+	if *agent != config.AgentNameDefault {
+		if err := config.CheckAgentName(*agent); err != nil {
+			return err
+		}
 	}
 
 	p, err := getPaths()
