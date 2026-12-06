@@ -100,6 +100,39 @@ func PresetForEnvVar(envVar string) (string, bool) {
 	return "", false
 }
 
+// CheckAuthFormat validates a --format template given to `keybroker add`
+// before any prompt appears. It rejects a value that does not contain the
+// {secret} placeholder exactly once, a value carrying CR or LF bytes (which
+// would allow header injection), and a value whose leftover text (the format
+// with {secret} removed) contains a run of 20 or more token-like characters
+// ([A-Za-z0-9_.+/=-]), because that run is the shape of a real API key.
+//
+// Threat: a key typed on the command line is written to the user's shell
+// history file in plain text. keybroker cannot remove it from history, so the
+// check stops the command early, saves nothing, and tells the user to rotate
+// the key at the provider and clean up their history.
+//
+// The returned error never quotes f or any part of it: the value itself may
+// hold the leaked key, and errors end up in terminals and logs.
+func CheckAuthFormat(f string) error {
+	if strings.Count(f, "{secret}") != 1 || strings.ContainsAny(f, "\r\n") {
+		return errBadAuthFormat
+	}
+	rest := strings.Replace(f, "{secret}", "", 1)
+	if tokenRunRE.MatchString(rest) {
+		return errBadAuthFormat
+	}
+	return nil
+}
+
+// errBadAuthFormat is the single rejection message for CheckAuthFormat. It is
+// identical for every rejected value so the message itself leaks nothing.
+var errBadAuthFormat = errors.New(`--format must contain {secret} exactly once and no key, for example --format "Bearer {secret}". Nothing was saved. If you typed a real key here, it is now in your shell history. Rotate it at the provider and delete that line from your history file.`)
+
+// tokenRunRE matches a run of 20 or more key-shaped characters, the shape of
+// most provider API keys and phantom tokens.
+var tokenRunRE = regexp.MustCompile(`[A-Za-z0-9_.+/=-]{20,}`)
+
 // New returns an empty config.
 func New() *Config {
 	return &Config{Version: 1, Listen: DefaultListen, Services: map[string]*Service{}}
