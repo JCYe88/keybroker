@@ -50,6 +50,7 @@ type Broker struct {
 	transport http.RoundTripper
 	allowHost map[string]bool
 	now       func() time.Time
+	lock      *Lock // panic button; nil skips the check (tests only; cmdRun always sets one)
 
 	stderr   io.Writer // where the one-time audit failure line goes; defaults to os.Stderr
 	failOnce sync.Once // prints the audit failure line only on the first failure
@@ -74,6 +75,12 @@ func New(cfg *config.Config, secrets map[string]string, log *audit.Log, usage *U
 		stderr:    os.Stderr,
 	}
 }
+
+// SetLock attaches the panic-button lock check (KB-009). Threat: a hijacked
+// agent or leaked token must stop working the moment the owner runs
+// `keybroker lock`, without a broker restart. Production always calls this;
+// a nil lock skips the check so existing unit tests keep compiling.
+func (b *Broker) SetLock(l *Lock) { b.lock = l }
 
 // DefaultTransport ignores proxy environment variables on purpose, so a
 // tampered HTTPS_PROXY cannot reroute requests that carry real secrets.
@@ -141,6 +148,18 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b.noteAuditFailure(err)
 		}
 		writeError(w, status, reason)
+	}
+
+	if b.lock != nil && b.lock.Locked() {
+		// Panic button (KB-009): the owner locked the broker. Every
+		// request is refused, before any other check runs, so a stolen
+		// phantom token stops working without a restart. The audit log
+		// records the short reason; the client sees the actionable
+		// message. A decoy request still alerts and is audited as a
+		// decoy through the same deny path.
+		denyAuditReason = "broker locked"
+		deny(http.StatusLocked, "keybroker is locked; the owner must run keybroker unlock")
+		return
 	}
 
 	if !b.allowHost[r.Host] {

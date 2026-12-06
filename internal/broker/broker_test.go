@@ -40,6 +40,7 @@ type harness struct {
 	lastHdrs atomic.Value
 	audit    string
 	auditKey []byte
+	dir      string // t.TempDir holding audit.log, usage.json and the lock files
 }
 
 func newHarness(t *testing.T, mutate func(*config.Service), handler http.HandlerFunc) *harness {
@@ -81,6 +82,7 @@ func newHarness(t *testing.T, mutate func(*config.Service), handler http.Handler
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
+	h.dir = dir
 	h.audit = filepath.Join(dir, "audit.log")
 	h.auditKey = []byte(strings.Repeat("k", 32))
 	log, err := audit.Open(h.audit, h.auditKey)

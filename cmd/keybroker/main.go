@@ -45,6 +45,8 @@ Usage:
   keybroker token add <service>       Mint a named per-agent token; --agent <name> [--cap N]
   keybroker token revoke <service>    Disable one token; --agent <name> (default = original token)
   keybroker run                       Start the local broker (asks for the passphrase)
+  keybroker lock                      Panic button: deny every request (423) until unlock
+  keybroker unlock                    Clear the lock; asks for the vault passphrase
   keybroker verify-audit [--show]     Check the audit log; --show prints the entries as a table
 
 Presets: openai, anthropic, github (read-only by default)
@@ -66,30 +68,11 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
-	case "init":
-		err = cmdInit()
-	case "add":
-		err = cmdAdd(os.Args[2:])
-	case "migrate-env":
-		err = cmdMigrateEnv(os.Args[2:])
-	case "list":
-		err = cmdList()
-	case "env":
-		err = cmdEnv()
-	case "remove":
-		err = cmdRemove(os.Args[2:])
-	case "decoy":
-		err = cmdDecoy(os.Args[2:])
-	case "token":
-		err = cmdToken(os.Args[2:])
-	case "run":
-		err = cmdRun()
-	case "verify-audit":
-		err = cmdVerifyAudit(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
+		return
 	default:
-		err = fmt.Errorf("unknown command %q (try: keybroker help)", os.Args[1])
+		err = dispatch(os.Args[1], os.Args[2:])
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -97,7 +80,33 @@ func main() {
 	}
 }
 
-type paths struct{ dir, config, vault, audit, usage string }
+// commands maps each subcommand name to its handler. dispatch runs one;
+// the table exists so tests can prove every command the lock checklist
+// prints actually has a handler here.
+var commands = map[string]func([]string) error{
+	"init":         func([]string) error { return cmdInit() },
+	"add":          cmdAdd,
+	"migrate-env":  cmdMigrateEnv,
+	"list":         func([]string) error { return cmdList() },
+	"env":          func([]string) error { return cmdEnv() },
+	"remove":       cmdRemove,
+	"decoy":        cmdDecoy,
+	"token":        cmdToken,
+	"lock":         func([]string) error { return cmdLock() },
+	"unlock":       func([]string) error { return cmdUnlock() },
+	"run":          func([]string) error { return cmdRun() },
+	"verify-audit": cmdVerifyAudit,
+}
+
+// dispatch runs one subcommand with its arguments.
+func dispatch(name string, args []string) error {
+	if h, ok := commands[name]; ok {
+		return h(args)
+	}
+	return fmt.Errorf("unknown command %q (try: keybroker help)", name)
+}
+
+type paths struct{ dir, config, vault, audit, usage, lock, unlock string }
 
 func getPaths() (paths, error) {
 	dir := os.Getenv("KEYBROKER_HOME")
@@ -114,6 +123,8 @@ func getPaths() (paths, error) {
 		vault:  filepath.Join(dir, "vault.json"),
 		audit:  filepath.Join(dir, "audit.log"),
 		usage:  filepath.Join(dir, "usage.json"),
+		lock:   filepath.Join(dir, "lock"),
+		unlock: filepath.Join(dir, "unlock"),
 	}, nil
 }
 
@@ -622,6 +633,15 @@ func cmdRun() error {
 		return err
 	}
 	b := broker.New(cfg, v.Data.Secrets, log, u, nil)
+	// Panic button (KB-009): the broker checks <home>/lock on every request.
+	// Building the lock and calling Locked() here also removes a stale
+	// unlock file at startup when no lock exists (decision D8), and prints
+	// the locked line up front when the broker starts already locked.
+	lk := broker.NewLock(p.lock, p.unlock, v.Data.AuditKey, os.Stderr)
+	b.SetLock(lk)
+	if lk.Locked() {
+		fmt.Println("keybroker is LOCKED; run keybroker unlock")
+	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           b,
