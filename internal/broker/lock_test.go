@@ -190,6 +190,39 @@ func TestValidUnlockProofUnlocks(t *testing.T) {
 	}
 }
 
+// TestUnlockOrderRemovesLockBeforeProof pins the order `unlock` performs:
+// lock file gone, then proof present. A request landing between the two
+// file operations must not leave the broker locked with no proof: with the
+// lock file already removed, the latched broker waits for the proof and
+// clears on it, and stays cleared.
+func TestUnlockOrderRemovesLockBeforeProof(t *testing.T) {
+	h, _, lockPath, unlockPath := lockHarness(t)
+	id := strings.Repeat("a", 64)
+	writeLockFile(t, lockPath, id)
+
+	if !h.b.lock.Locked() {
+		t.Fatal("want locked with the lock file present")
+	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	// The latch survives the file's deletion (AC5); no proof exists yet.
+	if !h.b.lock.Locked() {
+		t.Fatal("a latched broker must stay locked after the lock file is deleted")
+	}
+	writeUnlockProof(t, unlockPath, id, UnlockMAC(h.auditKey, id))
+	if h.b.lock.Locked() {
+		t.Fatal("want unlocked once the valid proof appears")
+	}
+	if h.b.lock.Locked() {
+		t.Fatal("want still unlocked on the next check")
+	}
+	// The request path agrees: the next request proceeds.
+	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != 200 {
+		t.Fatalf("status %d body %s, want 200", rec.Code, rec.Body)
+	}
+}
+
 // TestBadUnlockProofsStayLocked is AC7's attack side: a proof with a wrong
 // id, a bad MAC, malformed JSON or unsafe file permissions keeps the broker
 // locked.
@@ -202,6 +235,7 @@ func TestBadUnlockProofsStayLocked(t *testing.T) {
 		raw   string // when set, written verbatim instead of marshalling proof
 	}{
 		{name: "proof for another lock's id", proof: UnlockRecord{ID: strings.Repeat("b", 64), MAC: UnlockMAC(nil, strings.Repeat("b", 64))}, perm: 0o600},
+		{name: "empty id", proof: UnlockRecord{ID: "", MAC: strings.Repeat("0", 64)}, perm: 0o600},
 		{name: "bad MAC", proof: UnlockRecord{ID: id, MAC: strings.Repeat("0", 64)}, perm: 0o600},
 		{name: "MAC keyed with another key", proof: UnlockRecord{ID: id, MAC: UnlockMAC([]byte(strings.Repeat("x", 32)), id)}, perm: 0o600},
 		{name: "malformed JSON", raw: `{"id":`, perm: 0o600},
@@ -256,6 +290,11 @@ func TestUnparsableAndUnreadableLockFilesStayLocked(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{name: "id not hex", write: func(t *testing.T, path string) {
+			if err := WriteLock(path, LockRecord{ID: strings.Repeat("z", 64), Created: "2026-01-02T03:04:05Z"}); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "unsafe permissions", write: func(t *testing.T, path string) {
 			writeLockFile(t, path, id)
 			if err := os.Chmod(path, 0o644); err != nil {
@@ -268,8 +307,11 @@ func TestUnparsableAndUnreadableLockFilesStayLocked(t *testing.T) {
 			h, _, lockPath, unlockPath := lockHarness(t)
 			tc.write(t, lockPath)
 			// A perfectly valid proof for the well-formed id must not help:
-			// the broker latched with an empty id.
+			// the broker latched with an empty id. Neither may a proof for
+			// the empty id itself: empty ids are refused outright.
 			writeUnlockProof(t, unlockPath, id, UnlockMAC(h.auditKey, id))
+			wantLockedResponse(t, h.do("GET", "/s/openai/v1/models", h.bearer()))
+			writeUnlockProof(t, unlockPath, "", UnlockMAC(h.auditKey, ""))
 			wantLockedResponse(t, h.do("GET", "/s/openai/v1/models", h.bearer()))
 			wantLockedResponse(t, h.do("GET", "/s/openai/v1/models", h.bearer()))
 			if h.hits.Load() != 0 {

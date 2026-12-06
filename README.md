@@ -144,7 +144,7 @@ the provider on the first real request.
 Files live in `~/.keybroker/` (override with `KEYBROKER_HOME`): `config.json`,
 `vault.json`, `audit.log` and `usage.json`, all mode `0600` in a `0700` folder.
 While the panic button is in use, `lock` and `unlock` marker files sit next
-them; see [Panic button](#panic-button-lock-and-unlock).
+to them; see [Panic button](#panic-button-lock-and-unlock).
 
 ### Decoy tokens
 
@@ -240,12 +240,14 @@ still fires its alert.
 The lock survives a broker restart: a broker started with the lock file
 present starts locked. Deleting the lock file does not unlock a running
 broker; the broker latches the lock in memory. Only `unlock` clears it, and
-`unlock` proves it knows the vault passphrase: it writes an `unlock` proof
-whose MAC is keyed with the vault's audit key, a value that exists only in
-the memory of a broker or CLI process that just opened the vault. A running
-broker consumes the proof on its next request; a broker started after the
-proof finds no lock file simply starts unlocked and removes the stale
-proof.
+`unlock` proves it knows the vault passphrase. It removes the lock file
+first, then writes an `unlock` proof whose MAC is keyed with the vault's
+audit key, a value that exists only in the memory of a broker or CLI
+process that just opened the vault. Removing the lock file first means a
+request landing between the two writes can never make the broker re-latch
+with no proof left to clear it. A running broker consumes the proof on its
+next request; a broker started with no lock file simply starts unlocked and
+removes a stale proof.
 
 `lock` prints a report-and-revoke checklist: each service, its upstream
 host, the provider's key-revocation page (the openai, anthropic and github

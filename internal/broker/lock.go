@@ -59,7 +59,10 @@ func ReadLock(path string) (*LockRecord, error) {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return nil, fmt.Errorf("parse lock file: %w", err)
 	}
-	if len(rec.ID) != 64 {
+	// The id must be 64 hex characters that decode to 32 bytes: a valid
+	// id comes from crypto/rand and nothing else may latch a broker.
+	idBytes, err := hex.DecodeString(rec.ID)
+	if err != nil || len(idBytes) != 32 {
 		return nil, errors.New("lock file id is not 64 hex characters")
 	}
 	return &rec, nil
@@ -198,7 +201,10 @@ func (l *Lock) checkUnlockProof() bool {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return true
 	}
-	if rec.ID != l.id {
+	if rec.ID == "" || rec.ID != l.id {
+		// An empty id never matches, including the empty id a corrupted
+		// lock file latches with: that broker stays locked until the
+		// owner deletes the file and restarts.
 		return true
 	}
 	// Constant-time comparison: the MAC is secret-derived.

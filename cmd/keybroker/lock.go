@@ -121,9 +121,11 @@ func upstreamHost(upstream string) string {
 
 // cmdUnlock removes the lock by proving the vault passphrase is known: the
 // proof MAC is keyed with the vault's audit key, which only the passphrase
-// unlocks. It writes the proof, then removes the lock file, whether or not a
-// broker is running (decision D8): a running broker clears its latch on the
-// next request, and a broker started later simply starts unlocked.
+// unlocks. It removes the lock file, then writes the proof, whether or not
+// a broker is running (decision D8): a running broker clears its latch when
+// the proof appears, and a broker started later simply starts unlocked.
+// Removing the lock file first keeps a request that lands between the two
+// writes from making the broker re-latch with no proof left to clear it.
 func cmdUnlock() error {
 	p, err := getPaths()
 	if err != nil {
@@ -148,10 +150,15 @@ func cmdUnlock() error {
 }
 
 // writeUnlockProof verifies the passphrase against the vault and, on
-// success, writes <home>/unlock with a MAC over the lock id and removes
-// <home>/lock. Nothing is written before the passphrase checks out, so a
-// wrong passphrase leaves every file untouched (AC6). Split from cmdUnlock
-// so tests call it directly instead of swapping stdin (like mintAgentToken).
+// success, removes <home>/lock and then writes <home>/unlock with a MAC
+// over the lock id. Nothing is written before the passphrase checks out, so
+// a wrong passphrase leaves every file untouched (AC6). The lock file goes
+// first on purpose: with the proof written first, a broker request landing
+// between the two writes consumes the proof and re-latches on the still
+// present lock file, leaving the broker locked with no proof to clear it.
+// With the lock file gone first, the worst failure is a latched broker that
+// a `keybroker run` restart clears. Split from cmdUnlock so tests call it
+// directly instead of swapping stdin (like mintAgentToken).
 func writeUnlockProof(p paths, pass string) error {
 	rec, err := broker.ReadLock(p.lock)
 	if err != nil {
@@ -169,12 +176,12 @@ func writeUnlockProof(p paths, pass string) error {
 		return err
 	}
 	defer v.Close()
+	if err := os.Remove(p.lock); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove lock file: %w (nothing was written; the broker stays locked)", err)
+	}
 	proof := broker.UnlockRecord{ID: rec.ID, MAC: broker.UnlockMAC(v.Data.AuditKey, rec.ID)}
 	if err := broker.WriteUnlock(p.unlock, proof); err != nil {
-		return err
-	}
-	if err := os.Remove(p.lock); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove lock file: %w (the unlock proof was written; remove %s by hand)", err, p.lock)
+		return fmt.Errorf("write unlock proof: %w; the lock file is already removed, so restart the broker with `keybroker run` to clear the lock", err)
 	}
 	fmt.Println("keybroker unlocked. A running broker picks this up on its next request.")
 	return nil
