@@ -2,6 +2,10 @@ package broker
 
 import (
 	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +19,14 @@ import (
 	"keybroker/internal/audit"
 	"keybroker/internal/config"
 )
+
+// errFailingTransport fails every request so tests can trigger the transport
+// error path without touching the network.
+type errFailingTransport struct{}
+
+func (errFailingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("dial failed in test")
+}
 
 const realKey = "sk-real-SECRET-1234567890abcdef"
 
@@ -329,6 +341,212 @@ func TestAuditLogRecordsAndDetectsTampering(t *testing.T) {
 	}
 	if _, err := audit.Verify(h.audit, h.auditKey); err == nil {
 		t.Fatal("log with a deleted entry should fail verification")
+	}
+}
+
+// closingLog simulates a broken audit writer (full disk, deleted file):
+// the log is real but its file is closed, so every Append fails.
+func closingLog(t *testing.T) *audit.Log {
+	t.Helper()
+	l, err := audit.Open(filepath.Join(t.TempDir(), "audit.log"), []byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func wantAuditRefusal(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d body %s, want 503", rec.Code, rec.Body)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body %s is not JSON: %v", rec.Body, err)
+	}
+	err, _ := body["error"].(map[string]any)
+	if got := err["message"]; got != auditUnavailable {
+		t.Errorf("message = %v, want %q", got, auditUnavailable)
+	}
+}
+
+// TestAuditFailureBlocksForwarding is the fail-closed attack test: with a
+// broken audit log a valid, fully authorized request must be refused with
+// 503 and must never reach the upstream, or a full disk would let unlimited
+// unlogged calls through with real keys.
+func TestAuditFailureBlocksForwarding(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	h.b.audit = closingLog(t)
+	var stderr bytes.Buffer
+	h.b.stderr = &stderr
+
+	rec := h.do("GET", "/s/openai/v1/models", h.bearer())
+	wantAuditRefusal(t, rec)
+	if h.hits.Load() != 0 {
+		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+	}
+	for name, vals := range rec.Header() {
+		for _, v := range vals {
+			if strings.Contains(v, realKey) || strings.Contains(v, h.phantom) {
+				t.Fatalf("secret leaked in response header %s", name)
+			}
+		}
+	}
+	if strings.Contains(rec.Body.String(), realKey) || strings.Contains(rec.Body.String(), h.phantom) {
+		t.Fatalf("secret leaked in response body %s", rec.Body)
+	}
+	if out := stderr.String(); out == "" || !strings.Contains(out, "refused") {
+		t.Fatalf("stderr = %q, want one line saying requests are refused", out)
+	}
+}
+
+// TestAuditFailureStopsLaterRequests proves the stop applies to every
+// request, not just allowed ones: after the trip even a bad-token or
+// over-cap request gets 503 and no check runs, so no cap charge lands.
+func TestAuditFailureStopsLaterRequests(t *testing.T) {
+	h := newHarness(t, func(s *config.Service) { s.DailyRequestCap = 1 }, nil)
+	h.b.audit = closingLog(t)
+
+	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != 503 {
+		t.Fatalf("trip request: want 503, got %d", rec.Code)
+	}
+	before := h.b.usage.Today("openai", time.Now())
+	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); !strings.Contains(rec.Body.String(), auditUnavailable) || rec.Code != 503 {
+		t.Fatalf("valid request after trip: want 503, got %d", rec.Code)
+	}
+	if rec := h.do("GET", "/s/openai/v1/models", map[string]string{"Authorization": "Bearer kb_EXAMPLE"}); rec.Code != 503 {
+		t.Fatalf("bad-token request after trip: want 503, got %d", rec.Code)
+	}
+	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != 503 {
+		t.Fatalf("over-cap request after trip: want 503, got %d", rec.Code)
+	}
+	if h.hits.Load() != 0 {
+		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+	}
+	if after := h.b.usage.Today("openai", time.Now()); after != before {
+		t.Errorf("usage counter moved from %d to %d, refused requests must not charge the cap", before, after)
+	}
+}
+
+// TestDenyEntryFailureKeepsDenyStatus: the request whose own deny entry
+// fails still gets its original deny status; the stop starts with the next
+// request.
+func TestDenyEntryFailureKeepsDenyStatus(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	h.b.audit = closingLog(t)
+
+	rec := h.do("GET", "/s/openai/v1/models", map[string]string{"Authorization": "Bearer kb_EXAMPLE"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("bad-token request with broken log: want 401, got %d", rec.Code)
+	}
+	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("next request: want 503, got %d", rec.Code)
+	}
+}
+
+// TestNilAuditLogFailsClosed: a broker built without an audit log refuses
+// everything, because nothing it forwards would be recorded.
+func TestNilAuditLogFailsClosed(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	h.b.audit = nil
+
+	rec := h.do("GET", "/s/openai/v1/models", h.bearer())
+	wantAuditRefusal(t, rec)
+	if h.hits.Load() != 0 {
+		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+	}
+}
+
+// TestAllowThenUpstreamEntries pins the KB-006 log shape: one allowed
+// request writes an "allow" entry (status 0, written before forwarding) and
+// then an "upstream" entry with the upstream's status.
+func TestAllowThenUpstreamEntries(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	rec := h.do("GET", "/s/openai/v1/models", h.bearer())
+	if rec.Code != 200 {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+	var got []audit.Entry
+	n, err := audit.Walk(h.audit, h.auditKey, func(e audit.Entry) error {
+		got = append(got, e)
+		return nil
+	})
+	if err != nil || n != 2 || len(got) != 2 {
+		t.Fatalf("walk: n=%d err=%v", n, err)
+	}
+	if got[0].Decision != "allow" || got[0].Status != 0 {
+		t.Errorf("entry 1 = %+v, want allow with status 0", got[0])
+	}
+	if got[1].Decision != "upstream" || got[1].Status != 200 {
+		t.Errorf("entry 2 = %+v, want upstream with status 200", got[1])
+	}
+}
+
+// TestUpstreamFailureEntry: a transport error still answers 502, and the
+// log records it as an upstream entry rather than a deny, matching what
+// actually happened.
+func TestUpstreamFailureEntry(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	h.b.transport = errFailingTransport{}
+
+	rec := h.do("GET", "/s/openai/v1/models", h.bearer())
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status %d body %s, want 502", rec.Code, rec.Body)
+	}
+	var got []audit.Entry
+	n, err := audit.Walk(h.audit, h.auditKey, func(e audit.Entry) error {
+		got = append(got, e)
+		return nil
+	})
+	if err != nil || n != 2 || len(got) != 2 {
+		t.Fatalf("walk: n=%d err=%v", n, err)
+	}
+	last := got[1]
+	if last.Decision != "upstream" || last.Status != 502 || last.Reason != "upstream request failed" {
+		t.Errorf("last entry = %+v, want upstream/502/upstream request failed", last)
+	}
+}
+
+// TestAuditFailureStderrOnce: the user sees exactly one line no matter how
+// many requests arrive after the stop, so the terminal is not flooded.
+func TestAuditFailureStderrOnce(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	h.b.audit = closingLog(t)
+	var stderr bytes.Buffer
+	h.b.stderr = &stderr
+
+	h.do("GET", "/s/openai/v1/models", h.bearer())
+	for i := 0; i < 3; i++ {
+		h.do("GET", "/s/openai/v1/models", h.bearer())
+	}
+	lines := strings.Split(strings.TrimRight(stderr.String(), "\n"), "\n")
+	if stderr.String() == "" || len(lines) != 1 {
+		t.Fatalf("stderr = %q, want exactly one line", stderr.String())
+	}
+	for _, want := range []string{"refused", "restart"} {
+		if !strings.Contains(lines[0], want) {
+		t.Errorf("stderr line %q missing %q", lines[0], want)
+		}
+	}
+}
+
+// TestLogNilFailsClosed covers the direct path: log with a nil audit log
+// returns an error instead of pretending the entry was written.
+func TestLogNilFailsClosed(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	h.b.audit = nil
+	if err := h.b.log(audit.Entry{Decision: "allow"}); err == nil {
+		t.Fatal("log with nil audit must return an error")
+	}
+}
+
+func TestErrFailingTransportRoundTrip(t *testing.T) {
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://127.0.0.1/v1/x", nil)
+	if _, err := (errFailingTransport{}).RoundTrip(req); err == nil {
+		t.Fatal("errFailingTransport must return an error")
 	}
 }
 

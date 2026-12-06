@@ -194,6 +194,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The call went upstream but got no answer: record it as an upstream
 		// entry, not a deny, so the log matches what actually happened.
 		upstream := entry
+		upstream.Decision = "upstream"
 		upstream.Status, upstream.Reason = http.StatusBadGateway, "upstream request failed"
 		if lerr := b.log(upstream); lerr != nil {
 			b.noteAuditFailure(lerr)
@@ -226,6 +227,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		copyErr = cerr
 	}
 
+	entry.Decision = "upstream"
 	entry.Status = resp.StatusCode
 	if copyErr != nil {
 		entry.Reason = "response stream interrupted"
