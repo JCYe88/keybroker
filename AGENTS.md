@@ -56,7 +56,7 @@ Changes to these need a "Security impact" section in the pull request that names
 4. **Never weaken a security default** (loopback-only listen, https-only upstreams, default-deny rules, permission checks, no passphrase from env or files, TLS verification on) without sign-off.
 5. **Every behavior change ships with tests.** Every new security check ships with a test that proves it blocks its attack.
 6. **No network in tests.** Use `httptest`.
-7. **One chunk per branch.** Branch name: `kb-<id>-<short-slug>`, for example `kb-003-verify-key-on-add`. Commit locally; do not push or open a pull request until Joey confirms the review passed.
+7. **One chunk per branch.** Branch name: `<type>/kb-<nnn>-<short-name>`, for example `fix/kb-014-migrate-env-duplicate-keys` (see the branch and PR naming rules in [CONTRIBUTING.md](CONTRIBUTING.md)). Commit locally; do not push or open a pull request until Joey confirms the review passed.
 8. **No drive-by changes.** List problems you notice outside the task in the report.
 9. **Keep docs true.** If behavior changes, update README.md (usage, threat model, known limits) in the same pull request.
 10. **Audit log and config formats are contracts.** Do not rename or remove JSON fields without a migration plan in the spec; old audit logs must still verify.
@@ -82,11 +82,11 @@ Changes to these need a "Security impact" section in the pull request that names
 
 ## Workflow for each chunk
 
-1. Create branch `kb-<id>-<slug>` from an up-to-date `main`.
+1. Create branch `<type>/kb-<nnn>-<short-name>` from an up-to-date `main` (naming rules in [CONTRIBUTING.md](CONTRIBUTING.md)).
 2. Implement the chunk, run the four commands, commit locally.
 3. Write the chunk report to `.chunk-report.md` in the repo root (it is gitignored) and stop.
 4. Claude reviews the local branch. If it requests changes, Joey passes you a fix prompt; fix, commit, update `.chunk-report.md`, stop again.
-5. When Joey says the review passed, push the branch and open a pull request with `.chunk-report.md` as the description (`gh pr create --body-file .chunk-report.md`).
+5. When Joey says the review passed, push the branch and open a pull request with `.chunk-report.md` as the description and a Conventional Commits title (`gh pr create --title "fix(migrate-env): KB-014 skip keys defined twice" --body-file .chunk-report.md`).
 
 ## Chunk report (`.chunk-report.md`, later the pull request description)
 
