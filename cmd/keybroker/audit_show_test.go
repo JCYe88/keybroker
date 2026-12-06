@@ -71,6 +71,27 @@ func TestAuditRowBrokerUpstreamRules(t *testing.T) {
 	if got[6] != "-" || got[7] != "-" || got[8] != "-" {
 		t.Errorf("deny row with status 0 = %q/%q/%q, want -/-/-", got[6], got[7], got[8])
 	}
+	// Only "allow" contacts the upstream. A future non-allow decision (KB-007
+	// "decoy") is keybroker's own verdict, so its status prints under BROKER.
+	decoy := audit.Entry{Seq: 4, Time: "2026-01-02T03:04:08Z", Service: "openai", Method: "GET",
+		Path: "/v1/models", Decision: "decoy", Status: 401}
+	got = cells(decoy)
+	if got[6] != "401" || got[7] != "-" {
+		t.Errorf("decoy row BROKER/UPSTREAM = %q/%q, want 401/-", got[6], got[7])
+	}
+}
+
+func TestEscapeAuditFieldDoublesBackslashes(t *testing.T) {
+	// A path carrying the literal text \x1b must print as \\x1b, so every
+	// backslash in the output starts an escape and the literal text can
+	// never be mistaken for a real ESC byte.
+	if got, want := escapeAuditField(`literal \x1b text`), `literal \\x1b text`; got != want {
+		t.Errorf("escapeAuditField(literal) = %q, want %q", got, want)
+	}
+	// A real ESC byte still prints as the single escape \x1b.
+	if got, want := escapeAuditField("real \x1b text"), `real \x1b text`; got != want {
+		t.Errorf("escapeAuditField(real ESC) = %q, want %q", got, want)
+	}
 }
 
 func TestShowAuditTimeInConfiguredLocation(t *testing.T) {
@@ -151,6 +172,22 @@ func TestTruncateEscapedShortCutsAt60Runes(t *testing.T) {
 	got = truncateEscaped(withEscape, 60)
 	if got != strings.Repeat("a", 58)+"…" {
 		t.Errorf("truncated = %q, want 58 a's and … with the split escape dropped", got)
+	}
+	// Complete escapes before the cut survive: "/" + 60 ESC bytes keeps the
+	// 14 whole \x1b escapes that fit, not just "/…".
+	manyEscapes := escapeAuditField("/" + strings.Repeat("\x1b", 60))
+	got = truncateEscaped(manyEscapes, 60)
+	if want := "/" + strings.Repeat(`\x1b`, 14) + "…"; got != want {
+		t.Errorf("truncated = %q, want %q", got, want)
+	}
+	if utf8.RuneCountInString(got) > 60 || !strings.HasSuffix(got, "…") {
+		t.Errorf("truncated = %q (%d runes), want at most 60 runes ending in …", got, utf8.RuneCountInString(got))
+	}
+	// An escape that ends exactly at the cut is kept.
+	endsAtCut := escapeAuditField(strings.Repeat("a", 55) + "\x1b" + strings.Repeat("b", 100))
+	got = truncateEscaped(endsAtCut, 60)
+	if want := strings.Repeat("a", 55) + `\x1b` + "…"; got != want {
+		t.Errorf("truncated = %q, want %q", got, want)
 	}
 	// Short strings are untouched.
 	if truncateEscaped("/v1/models", 60) != "/v1/models" {

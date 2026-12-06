@@ -168,8 +168,9 @@ SEQ  TIME                     SERVICE  METHOD  PATH                  DECISION  B
 
 Row 2 is the provider's 401, row 3 is keybroker's own 403. Paths longer than
 60 characters are cut with `…`. Fields that came from the agent's request
-(path, reason) print with terminal control characters escaped, so a crafted
-path cannot inject escape sequences into your terminal.
+(path, reason) print with terminal control characters escaped and
+backslashes doubled, so a crafted path cannot inject escape sequences into
+your terminal.
 
 ### Daily cap reset time
 

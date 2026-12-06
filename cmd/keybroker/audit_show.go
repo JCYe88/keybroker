@@ -28,7 +28,7 @@ func showAuditLog(w io.Writer, path string, key []byte, loc *time.Location) erro
 			fmt.Fprintln(w, "No audit log yet.")
 			return nil
 		}
-		return err
+		return fmt.Errorf("read audit log: %w", err)
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "SEQ\tTIME\tSERVICE\tMETHOD\tPATH\tDECISION\tBROKER\tUPSTREAM\tREASON")
@@ -49,10 +49,11 @@ func showAuditLog(w io.Writer, path string, key []byte, loc *time.Location) erro
 // auditRow renders one entry as tab-separated table cells. "status" in an
 // audit entry means two different things: for decision "allow" it is the
 // upstream's HTTP status passed through, so it prints under UPSTREAM and
-// BROKER is "-"; for decision "deny" keybroker itself returned that code
-// without contacting the upstream, so it prints under BROKER and UPSTREAM
-// is "-". A status of 0 means no status was recorded and prints "-" in
-// whichever column applies.
+// BROKER is "-". Every other decision value ("deny" today, "decoy" once
+// KB-007 lands) is keybroker's own verdict, answered without contacting the
+// upstream, so the status prints under BROKER and UPSTREAM is "-". Only
+// "allow" contacts the upstream; that is the whole rule. A status of 0
+// means no status was recorded and prints "-" in whichever column applies.
 func auditRow(e audit.Entry, loc *time.Location) string {
 	cells := []string{
 		strconv.FormatInt(e.Seq, 10),
@@ -65,10 +66,10 @@ func auditRow(e audit.Entry, loc *time.Location) string {
 		"-",
 		"-",
 	}
-	if e.Decision == "deny" {
-		cells[6] = statusCell(e.Status)
-	} else {
+	if e.Decision == "allow" {
 		cells[7] = statusCell(e.Status)
+	} else {
+		cells[6] = statusCell(e.Status)
 	}
 	if e.Reason != "" {
 		cells[8] = escapeAuditField(e.Reason)
@@ -99,9 +100,12 @@ func formatAuditTime(stored string, loc *time.Location) string {
 // sequences (OSC 52, for example, writes the clipboard) or make a path
 // display reversed with an override character. The helper replaces every
 // rune unicode.IsPrint rejects (C0/C1 controls, tab, CR, LF and format
-// characters such as U+202E) with a Go-style escape (\x1b, \u202e) and
-// every invalid UTF-8 byte with \xNN. The HMAC chain proves a line was not
-// edited; it does not prove the line is safe to print.
+// characters such as U+202E) with a Go-style escape (\x1b, \u202e), every
+// invalid UTF-8 byte with \xNN, and every literal backslash with "\\". The
+// doubling is what makes the output unambiguous: every backslash in it
+// starts an escape, so a path carrying the literal text \x1b prints as
+// \\x1b and can never be mistaken for a real ESC byte. The HMAC chain
+// proves a line was not edited; it does not prove the line is safe to print.
 func escapeAuditField(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
@@ -111,8 +115,8 @@ func escapeAuditField(s string) string {
 			i++
 			continue
 		}
-		if !unicode.IsPrint(r) {
-			q := strconv.Quote(string(r))  // double-quoted Go literal, e.g. "\x1b"
+		if !unicode.IsPrint(r) || r == '\\' {
+			q := strconv.Quote(string(r))  // double-quoted Go literal, e.g. "\x1b", "\\"
 			b.WriteString(q[1 : len(q)-1]) // keep the escape, drop the quotes
 		} else {
 			b.WriteRune(r)
@@ -122,30 +126,35 @@ func escapeAuditField(s string) string {
 	return b.String()
 }
 
-// truncateEscapedShort cuts an already-escaped string (valid UTF-8) so the
-// result is at most maxRunes runes and, when it was cut, ends with "…". It
-// never splits an escape sequence: if the cut would land inside a \-escape
-// such as \x1b or \u202e, it backs up to the start of that escape and
-// drops it.
+// truncateEscaped cuts an already-escaped string (valid UTF-8) so the
+// result is at most maxRunes runes and, when it was cut, ends with "…".
+// It never splits an escape sequence. Since escapeAuditField doubles every
+// backslash, every backslash starts exactly one escape (\\, \a, \t, \n,
+// \r, \xNN, \uNNNN, \UNNNNNNNN). If the cut lands inside an escape, it
+// drops that one escape and keeps everything before it, including complete
+// escapes that end before or exactly at the cut.
 func truncateEscaped(s string, maxRunes int) string {
 	if utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}
 	rs := []rune(s)
-	// inside[i] marks runes that belong to a \-escape starting at some
-	// earlier backslash, so a cut there would split it.
-	inside := make([]bool, len(rs))
+	// startOf[i] is the index of the backslash that starts the escape rune i
+	// belongs to, or -1 when i is not inside an escape.
+	startOf := make([]int, len(rs))
+	for i := range startOf {
+		startOf[i] = -1
+	}
 	for i := 0; i < len(rs); {
 		if rs[i] != '\\' {
 			i++
 			continue
 		}
-		inside[i] = true
+		startOf[i] = i
 		j := i + 1
 		if j >= len(rs) {
 			break
 		}
-		inside[j] = true // the character (or letter) right after the backslash
+		startOf[j] = i // the character (or letter) right after the backslash
 		var digits int
 		switch rs[j] {
 		case 'x':
@@ -157,13 +166,17 @@ func truncateEscaped(s string, maxRunes int) string {
 		}
 		for k := 0; k < digits && j+1 < len(rs); k++ {
 			j++
-			inside[j] = true
+			startOf[j] = i
 		}
 		i = j + 1
 	}
 	cut := maxRunes - 1 // leave room for the "…"
-	for cut > 0 && (inside[cut-1] || rs[cut-1] == '\\') {
-		cut--
+	// An escape straddles the cut when rune cut belongs to an escape whose
+	// backslash is before the cut; move the cut to that backslash and drop
+	// the whole escape. An escape starting exactly at the cut is already
+	// gone. Complete escapes ending at or before the cut survive.
+	for cut > 0 && startOf[cut] >= 0 && startOf[cut] < cut {
+		cut = startOf[cut]
 	}
 	return string(rs[:cut]) + "…"
 }
