@@ -19,12 +19,17 @@ const verifyMaxBody = 64 << 10 // 64 KiB
 
 // VerifyError describes why a key check failed. Kind classifies the failure
 // and Status carries the HTTP status code for the "rejected" and
-// "unexpected status" kinds.
+// "unexpected status" kinds. Cause carries the underlying transport error
+// for the "unreachable" kind; it never holds the response body or headers.
 type VerifyError struct {
 	Kind   string // "rejected", "unexpected status" or "unreachable"
 	Host   string
-	Status int // 0 for "unreachable"
+	Status int   // 0 for "unreachable"
+	Cause  error // transport error for "unreachable"; nil otherwise
 }
+
+// Unwrap returns Cause so callers can inspect it with errors.Is or errors.As.
+func (e *VerifyError) Unwrap() error { return e.Cause }
 
 // Error formats the failure for the user. It never contains the key, the
 // response body or any response header value.
@@ -37,8 +42,14 @@ func (e *VerifyError) Error() string {
 		}
 		return msg
 	case "unexpected status":
+		if e.Status == http.StatusTooManyRequests || e.Status >= 500 {
+			return fmt.Sprintf("%s answered the key check with status %d; the provider is busy or failing. Nothing was saved. Try again later, or if you trust this upstream, add the service with --no-verify.", e.Host, e.Status)
+		}
 		return fmt.Sprintf("%s answered the key check with an unexpected status %d. Nothing was saved. The service may not expose the verify endpoint; if you trust this upstream, add the service with --no-verify.", e.Host, e.Status)
 	default: // "unreachable"
+		if e.Cause != nil {
+			return fmt.Sprintf("could not reach %s to check the key (%v). Nothing was saved. Check your connection, or if you trust this upstream, add the service with --no-verify.", e.Host, e.Cause)
+		}
 		return fmt.Sprintf("could not reach %s to check the key. Nothing was saved. Check your connection, or if you trust this upstream, add the service with --no-verify.", e.Host)
 	}
 }
@@ -56,9 +67,11 @@ func (e *VerifyError) Error() string {
 //     http.Client: Go's client follows redirects and only strips
 //     Authorization (not x-api-key) on cross-host redirects, so a malicious
 //     or compromised upstream could receive the key at a second host.
-//   - Key echoed in errors. Errors name only the host and the status code;
-//     the response body is read at most 64 KiB into io.Discard and no
-//     response header value is ever inspected or printed.
+//   - Key echoed in errors. Errors name only the host, the status code and,
+//     for transport failures, the transport error text (which Go fills with
+//     the URL and the network failure, never request headers); the response
+//     body is read at most 64 KiB into io.Discard and no response header
+//     value is ever inspected or printed.
 func VerifyKey(ctx context.Context, rt http.RoundTripper, svc *config.Service, secret string) error {
 	if err := config.CheckVerifyPath(svc.VerifyPath); err != nil {
 		return err
@@ -81,10 +94,10 @@ func VerifyKey(ctx context.Context, rt http.RoundTripper, svc *config.Service, s
 
 	resp, err := rt.RoundTrip(req)
 	if err != nil {
-		return &VerifyError{Kind: "unreachable", Host: upstream.Host}
+		return &VerifyError{Kind: "unreachable", Host: upstream.Host, Cause: err}
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, verifyMaxBody))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, verifyMaxBody)) // drain for connection reuse; the body never affects the result
 
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:

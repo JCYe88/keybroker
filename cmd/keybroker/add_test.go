@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -260,7 +261,7 @@ type failIfCalled struct{ t *testing.T }
 
 func (f failIfCalled) RoundTrip(*http.Request) (*http.Response, error) {
 	f.t.Error("RoundTrip was called with --no-verify")
-	return nil, nil
+	return nil, errors.New("must not be called")
 }
 
 // TestStoreServiceNoVerifySkipsRequest proves verify=false never touches the

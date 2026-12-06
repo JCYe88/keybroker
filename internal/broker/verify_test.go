@@ -164,6 +164,18 @@ func TestVerifyKeyUnexpectedStatus(t *testing.T) {
 			if !strings.Contains(err.Error(), fmt.Sprint(status)) {
 				t.Errorf("error does not name the status %d: %q", status, err)
 			}
+			busy := status == http.StatusTooManyRequests || status >= 500
+			lower := strings.ToLower(err.Error())
+			switch busy {
+			case true:
+				if !strings.Contains(lower, "try again later") {
+					t.Errorf("%d error does not say try again later: %q", status, err)
+				}
+			case false:
+				if strings.Contains(lower, "try again later") {
+					t.Errorf("%d error should not say try again later: %q", status, err)
+				}
+			}
 		})
 	}
 }
@@ -214,6 +226,12 @@ func TestVerifyKeyTLSFailure(t *testing.T) {
 	var ve *VerifyError
 	if !errors.As(err, &ve) || ve.Kind != "unreachable" {
 		t.Errorf("expected an unreachable error, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "certificate") {
+		t.Errorf("error does not mention the certificate problem: %q", err)
+	}
+	if strings.Contains(err.Error(), exampleKey) {
+		t.Errorf("error echoes the key: %q", err)
 	}
 	if got := atomic.LoadInt32(&count); got != 0 {
 		t.Errorf("handler ran %d times, want 0", got)

@@ -109,7 +109,7 @@ where to check:
 ./keybroker add stripe-test \
   --upstream https://api.stripe.com \
   --header Authorization --format "Bearer {secret}" \
-  --verify-path /v1/models \
+  --verify-path /v1/balance \
   --allow "GET:/v1/" --cap 200 --env STRIPE_API_KEY
 ```
 

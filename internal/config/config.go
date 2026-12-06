@@ -190,7 +190,7 @@ func verifyPathByteOK(c byte) bool {
 
 // errBadVerifyPath is the single rejection message for CheckVerifyPath. It is
 // identical for every rejected value so the message itself leaks nothing.
-var errBadVerifyPath = errors.New(`--verify-path must be a path like /v1/models: one leading "/", at most 256 bytes, only letters, digits, / . _ ~ -, no "" or ".." segments, and no query, fragment or spaces. Nothing was saved.`)
+var errBadVerifyPath = errors.New(`--verify-path must be a path like /v1/models: one leading "/", at most 256 bytes, only letters, digits, / . _ ~ -, no "." or ".." segments, and no query, fragment or spaces. Nothing was saved.`)
 
 // New returns an empty config.
 func New() *Config {
