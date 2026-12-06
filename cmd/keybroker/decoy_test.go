@@ -147,6 +147,28 @@ func TestDecoyCreateRefusesBadLabelsBeforeSaving(t *testing.T) {
 	}
 }
 
+// TestDecoyCreateRejectsExtraArguments checks the usage discipline: a
+// stray positional argument is refused with the usage line, like
+// parseVerifyAuditFlags, and nothing is saved.
+func TestDecoyCreateRejectsExtraArguments(t *testing.T) {
+	p := decoyTestConfig(t)
+	t.Setenv("KEYBROKER_HOME", p.dir)
+	before := mustReadFile(t, p.config)
+
+	_, err := captureStdout(t, func() error { return cmdDecoy([]string{"create", "--label", "ok-label", "stray"}) })
+	if err == nil {
+		t.Fatal("expected rejection, got nil")
+	}
+	for _, want := range []string{"unexpected argument", "keybroker decoy create --label"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if after := mustReadFile(t, p.config); !bytes.Equal(after, before) {
+		t.Error("config.json changed after a rejected create")
+	}
+}
+
 // TestDecoyListAndRemove is acceptance AC3 and AC4: list shows labels and
 // creation dates and never a hash, remove deletes only the named decoy, and
 // an unknown label is an error that suggests `keybroker decoy list`.

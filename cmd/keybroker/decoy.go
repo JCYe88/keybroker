@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -53,9 +54,13 @@ func loadDecoyConfig(p paths) (*config.Config, error) {
 // hash and the creation time. On any failure nothing is saved.
 func cmdDecoyCreate(args []string) error {
 	fs := flag.NewFlagSet("decoy create", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // the error returned below already shows the usage line
 	label := fs.String("label", "", "where the decoy is planted, e.g. \"old-env-file\"")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return fmt.Errorf("%w; usage: keybroker decoy create --label <text>", err)
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q; usage: keybroker decoy create --label <text>", fs.Arg(0))
 	}
 	if *label == "" {
 		return errors.New("usage: keybroker decoy create --label <text>; the label names where you plant the decoy")
