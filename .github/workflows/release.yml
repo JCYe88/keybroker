@@ -5,26 +5,30 @@ name: release
 # passed to the shell only through env (TAG below); no workflow expression
 # is ever interpolated into a run: script, so a crafted tag cannot inject
 # shell code. The release is created as a DRAFT; Joey publishes it by hand.
+#
+# Two jobs, because test code must not run with write rights:
+#   test    runs the checks with no job-level permissions, so it inherits
+#           the top-level read-only token;
+#   release needs test, holds contents: write, and only builds and publishes.
 on:
   push:
     tags:
       - "v*"
 
-# Supply chain: default to read-only. Only the release step needs write.
+# Supply chain: default to read-only. Only the release job gets write.
 permissions:
   contents: read
 
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
+    timeout-minutes: 15
     steps:
       # Fail closed on tag shape before anything else runs. The v* trigger
       # also matches tags like "v1/../x" or "vfoo bar": a tag with "/"
-      # breaks the archive paths below, and odd characters end up in file
-      # names and the release title. Only plain versions may release.
+      # breaks the archive paths in the release job, and odd characters end
+      # up in file names and the release title. Only plain versions may
+      # release.
       - name: check tag format
         env:
           TAG: ${{ github.ref_name }}
@@ -46,9 +50,23 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test -race ./...
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
       - name: build
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           set -eu
           mkdir -p dist
@@ -62,8 +80,6 @@ jobs:
               -o "$out" ./cmd/keybroker
           done
       - name: package
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           set -eu
           cd dist
@@ -79,8 +95,6 @@ jobs:
             rm -rf "pkg-$os-$arch" "$bin"
           done
       - name: checksums
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           set -eu
           cd dist
@@ -89,7 +103,6 @@ jobs:
           cat SHA256SUMS
       - name: create draft release
         env:
-          TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
