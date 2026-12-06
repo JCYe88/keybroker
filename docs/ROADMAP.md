@@ -8,11 +8,11 @@ Status values: `todo`, `spec` (spec written, waiting for approval), `in progress
 
 Goal: a local tool that a developer can install in one command, that fixes the problems found in real use, and that has the features no competitor offers free to developers (decoy tokens, per-agent tokens, spend caps).
 
-### KB-001: migrate-env detects custom base URLs (status: todo)
+### KB-001: migrate-env detects custom base URLs (status: done)
 `migrate-env` maps `OPENAI_API_KEY` to api.openai.com even when the file sets `OPENAI_BASE_URL` to another host (for example a LiteLLM server). That sends the key to the wrong upstream.
-- [ ] If the file sets a preset's base-URL variable to a non-default host, `migrate-env` does not apply the preset silently. It prints the detected host and skips that key with a message telling the user to run `add` with `--upstream`.
-- [ ] The dry run shows the skip.
-- [ ] Tests cover default host, custom host and missing base URL.
+- [x] If the file sets a preset's base-URL variable to a non-default host, `migrate-env` does not apply the preset silently. It prints the detected host and skips that key with a message telling the user to run `add` with `--upstream`.
+- [x] The dry run shows the skip.
+- [x] Tests cover default host, custom host and missing base URL.
 
 ### KB-002: Refuse secrets in `--format` (status: todo)
 A user typed their real key into `--format`, which put it in shell history.
@@ -83,6 +83,9 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 - [ ] Release builds for macOS, Linux and Windows with checksums; Homebrew tap.
 - [ ] README quick start that works in two minutes; demo recording of a blocked prompt-injection attempt.
 - [ ] Repo made public only after KB-001 to KB-006 are done.
+
+### KB-014: migrate-env skips keys defined more than once (status: done)
+A key variable defined more than once in the .env file is skipped instead of migrating one value and leaving the other.
 
 ## v0.2: Agent safety
 - Phone approval for risky actions (for example through ntfy or Telegram).
