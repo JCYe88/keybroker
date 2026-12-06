@@ -47,7 +47,7 @@ type Log struct {
 // Open verifies the existing chain and opens the file for appending.
 // It refuses to continue if the existing log has been tampered with.
 func Open(path string, key []byte) (*Log, error) {
-	n, last, err := verify(path, key)
+	n, last, err := verifyChain(path, key, nil)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("audit log failed verification (possible tampering): %w", err)
 	}
@@ -94,11 +94,33 @@ func (l *Log) Close() error { return l.f.Close() }
 
 // Verify checks the whole chain and returns the number of valid entries.
 func Verify(path string, key []byte) (int, error) {
-	n, _, err := verify(path, key)
+	n, _, err := verifyChain(path, key, nil)
 	return n, err
 }
 
-func verify(path string, key []byte) (int, string, error) {
+// Walk checks the whole chain and calls fn for every entry that passes all
+// of the checks Verify runs (JSON parse, sequence order, prev chain and
+// HMAC), in file order. It never passes an unverified entry to fn: a forged
+// or edited line must never reach display code, or an attacker's line would
+// show up next to real decisions as if it were one.
+//
+// Walk stops at the first failed check or the first error fn returns and
+// returns the number of entries that verified, along with that error. When
+// fn errors, the count includes the entry fn was called on, because that
+// entry passed the checks; fn's error is not a verification failure. A
+// missing file returns an error where errors.Is(err, os.ErrNotExist) is true.
+func Walk(path string, key []byte, fn func(Entry) error) (int, error) {
+	n, _, err := verifyChain(path, key, fn)
+	return n, err
+}
+
+// verifyChain runs the audit chain checks over path. For every entry that
+// passes all of them, in file order, it calls fn before moving on; fn may
+// be nil for callers that only need the count. It returns the number of
+// entries that verified, the prev MAC of the last verified entry (the
+// "genesis" constant when none verified), and the first error found. Callers
+// rely on its counts and error messages, so keep them stable.
+func verifyChain(path string, key []byte, fn func(Entry) error) (int, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, "", err
@@ -121,6 +143,7 @@ func verify(path string, key []byte) (int, string, error) {
 			return n - 1, prev, fmt.Errorf("line %d: chain broken (entry missing, edited or reordered)", n)
 		}
 		got := e.MAC
+		verified := e // fn gets the entry as stored, MAC included; e.MAC is blanked below for signing
 		e.MAC = ""
 		want, err := sign(key, e)
 		if err != nil {
@@ -130,6 +153,11 @@ func verify(path string, key []byte) (int, string, error) {
 			return n - 1, prev, fmt.Errorf("line %d: MAC mismatch (entry was edited)", n)
 		}
 		prev = got
+		if fn != nil {
+			if err := fn(verified); err != nil {
+				return n, prev, err
+			}
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return n, prev, err

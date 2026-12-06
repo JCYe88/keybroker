@@ -1,6 +1,10 @@
 package audit
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,4 +41,209 @@ func TestReopenContinuesChainAndRefusesTamperedLog(t *testing.T) {
 	if _, err := Open(path, key); err == nil {
 		t.Fatal("broker must refuse to start on a tampered log")
 	}
+}
+
+func TestWalkVisitsVerifiedEntriesInOrder(t *testing.T) {
+	path := newTestLog(t, []Entry{
+		{Service: "openai", Method: "GET", Path: "/v1/models", Decision: "allow", Status: 200},
+		{Service: "openai", Method: "POST", Path: "/v1/chat/completions", Decision: "allow", Status: 401},
+		{Service: "github", Method: "DELETE", Path: "/repos/x/y", Decision: "deny", Reason: "blocked by policy", Status: 403},
+	})
+	key := testKey()
+
+	var got []Entry
+	n, err := Walk(path, key, func(e Entry) error {
+		got = append(got, e)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("Walk verified %d entries, want 3", n)
+	}
+	if len(got) != 3 {
+		t.Fatalf("Walk called fn %d times, want 3", len(got))
+	}
+	want := []Entry{
+		{Seq: 1, Service: "openai", Method: "GET", Path: "/v1/models", Decision: "allow", Status: 200, Prev: "genesis"},
+		{Seq: 2, Service: "openai", Method: "POST", Path: "/v1/chat/completions", Decision: "allow", Status: 401},
+		{Seq: 3, Service: "github", Method: "DELETE", Path: "/repos/x/y", Decision: "deny", Reason: "blocked by policy", Status: 403},
+	}
+	for i, e := range got {
+		if e.Seq != want[i].Seq || e.Service != want[i].Service || e.Method != want[i].Method ||
+			e.Path != want[i].Path || e.Decision != want[i].Decision || e.Reason != want[i].Reason ||
+			e.Status != want[i].Status || e.Time == "" || e.MAC == "" {
+			t.Errorf("entry %d = %+v, want %+v", i+1, e, want[i])
+		}
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].Prev != got[i-1].MAC {
+			t.Errorf("entry %d prev does not chain to the previous MAC", i+1)
+		}
+	}
+}
+
+func TestWalkStopsBeforeTamperedEntry(t *testing.T) {
+	path := newTestLog(t, []Entry{
+		{Service: "openai", Method: "GET", Path: "/v1/models", Decision: "allow", Status: 200},
+		{Service: "openai", Method: "POST", Path: "/v1/chat/completions", Decision: "allow", Status: 401},
+		{Service: "github", Method: "GET", Path: "/rate_limit", Decision: "allow", Status: 200},
+	})
+	key := testKey()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	lines[1] = strings.Replace(lines[1], "POST", "GET", 1) // edited on disk
+	os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+
+	var calls int
+	n, err := Walk(path, key, func(e Entry) error {
+		calls++
+		return nil
+	})
+	if err == nil {
+		t.Fatal("Walk must fail on a tampered line")
+	}
+	if !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("error %q must name line 2", err)
+	}
+	if calls != 1 {
+		t.Errorf("fn ran for %d entries, want only entry 1", calls)
+	}
+	if n != 1 {
+		t.Errorf("Walk verified %d entries, want 1", n)
+	}
+}
+
+func TestWalkWrongKeyCallsNothing(t *testing.T) {
+	path := newTestLog(t, []Entry{
+		{Service: "openai", Method: "GET", Path: "/v1/models", Decision: "allow", Status: 200},
+	})
+	calls := 0
+	n, err := Walk(path, []byte(strings.Repeat("x", 32)), func(e Entry) error {
+		calls++
+		return nil
+	})
+	if err == nil {
+		t.Fatal("wrong key must fail verification")
+	}
+	if calls != 0 {
+		t.Errorf("fn ran %d times with the wrong key, want 0", calls)
+	}
+	if n != 0 {
+		t.Errorf("Walk verified %d entries with the wrong key, want 0", n)
+	}
+}
+
+func TestWalkStopsOnCallbackError(t *testing.T) {
+	path := newTestLog(t, []Entry{
+		{Service: "openai", Method: "GET", Path: "/v1/models", Decision: "allow", Status: 200},
+		{Service: "openai", Method: "POST", Path: "/v1/chat/completions", Decision: "allow", Status: 200},
+		{Service: "github", Method: "GET", Path: "/rate_limit", Decision: "allow", Status: 200},
+	})
+	boom := errors.New("boom")
+	var seen []int64
+	n, err := Walk(path, testKey(), func(e Entry) error {
+		seen = append(seen, e.Seq)
+		if e.Seq == 2 {
+			return boom
+		}
+		return nil
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Walk returned %v, want the fn error", err)
+	}
+	if len(seen) != 2 || seen[0] != 1 || seen[1] != 2 {
+		t.Errorf("fn saw seq %v, want [1 2] (must stop before entry 3)", seen)
+	}
+	if n != 2 {
+		t.Errorf("Walk verified %d entries, want 2 (entry 2 passed the checks)", n)
+	}
+}
+
+func TestWalkMissingFile(t *testing.T) {
+	_, err := Walk(filepath.Join(t.TempDir(), "nope.log"), testKey(), func(e Entry) error { return nil })
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Walk error %v, want os.ErrNotExist", err)
+	}
+}
+
+// TestEntryJSONFieldsUnchanged pins the audit JSON contract: exact field
+// names and order. Old logs must keep verifying and other tools must keep
+// parsing them, so renaming or reordering a field needs a migration plan
+// (AGENTS.md rule 10).
+func TestEntryJSONFieldsUnchanged(t *testing.T) {
+	e := Entry{
+		Seq: 7, Time: "2026-01-02T03:04:05.000000000Z", Service: "openai", Method: "GET",
+		Path: "/v1/models", Decision: "deny", Reason: "blocked by policy", Status: 403,
+		Prev: "aabb", MAC: "ccdd",
+	}
+	raw, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"seq", "time", "service", "method", "path", "decision", "reason", "status", "prev", "mac"}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("not a JSON object: %v %v", tok, err)
+	}
+	var gotKeys []string
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotKeys = append(gotKeys, key.(string))
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fmt.Sprint(gotKeys) != fmt.Sprint(want) {
+		t.Errorf("JSON key order = %v, want %v", gotKeys, want)
+	}
+}
+
+// TestVerifiesLogWrittenBeforeKB005 proves the KB-005 changes keep old logs
+// verifiable: this fixture was written by the pre-chunk audit code.
+func TestVerifiesLogWrittenBeforeKB005(t *testing.T) {
+	path := filepath.Join("testdata", "pre-kb005.log")
+	key := testKey()
+	n, err := Verify(path, key)
+	if err != nil || n != 3 {
+		t.Fatalf("Verify: n=%d err=%v", n, err)
+	}
+	wn := 0
+	n, err = Walk(path, key, func(e Entry) error {
+		wn++
+		return nil
+	})
+	if err != nil || n != 3 || wn != 3 {
+		t.Fatalf("Walk: n=%d calls=%d err=%v", n, wn, err)
+	}
+}
+
+func testKey() []byte { return []byte(strings.Repeat("k", 32)) }
+
+func newTestLog(t *testing.T, entries []Entry) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	l, err := Open(path, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if err := l.Append(e); err != nil {
+			l.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
