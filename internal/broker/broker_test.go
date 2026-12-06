@@ -528,7 +528,7 @@ func TestAuditFailureStderrOnce(t *testing.T) {
 	}
 	for _, want := range []string{"refused", "restart"} {
 		if !strings.Contains(lines[0], want) {
-		t.Errorf("stderr line %q missing %q", lines[0], want)
+			t.Errorf("stderr line %q missing %q", lines[0], want)
 		}
 	}
 }
