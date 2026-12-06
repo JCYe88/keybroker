@@ -69,14 +69,14 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 - [x] README states the overshoot limit: every request already in flight when the cap is reached can exceed it, because cost is known only after the response.
 - [x] Decision made: user-maintained price table in config; no shipped prices.
 
-### KB-011: OpenAI-compatible presets (status: review)
+### KB-011: OpenAI-compatible presets (status: done)
 - [x] `openai-compatible` preset for LiteLLM, vLLM and similar servers: requires `--upstream`; allows `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/embeddings`; verify path `GET /v1/models`.
 - [x] README section for using keybroker with a coding agent's model config (base URL plus `kb_` token).
 
-### KB-012: Start at login and reload (status: needs decision)
-- [ ] `keybroker reload` applies added or removed services without restarting.
-- [ ] Optional start at login on macOS (launchd).
-- [ ] Needs decision: a broker that starts at login cannot ask for the passphrase. Proposal: it starts locked, and `keybroker unlock` supplies the passphrase over a 0600 Unix socket.
+### KB-012: Start at login and reload (status: review)
+- [x] `keybroker reload` applies added or removed services without restarting.
+- [x] Optional start at login on macOS (launchd).
+- [x] Decision made: starts sealed; `keybroker unlock` sends the passphrase over a 0600 Unix socket; nothing stores it.
 
 ### KB-013: Release and launch (status: todo)
 - [ ] License chosen (Joey's decision).

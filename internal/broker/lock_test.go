@@ -70,14 +70,14 @@ func wantLockedResponse(t *testing.T, rec *httptest.ResponseRecorder) {
 func TestLockedBrokerDeniesEverything(t *testing.T) {
 	h, _, lockPath, _ := lockHarness(t)
 	writeLockFile(t, lockPath, strings.Repeat("a", 64))
-	before := h.b.usage.Today("openai", time.Now())
+	before := h.b.UsageNow().Today("openai", time.Now())
 
 	rec := h.do("GET", "/s/openai/v1/models", h.bearer())
 	wantLockedResponse(t, rec)
 	if h.hits.Load() != 0 {
 		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
 	}
-	if after := h.b.usage.Today("openai", time.Now()); after != before {
+	if after := h.b.UsageNow().Today("openai", time.Now()); after != before {
 		t.Errorf("usage counter moved from %d to %d, locked requests must not charge the cap", before, after)
 	}
 }
@@ -200,21 +200,21 @@ func TestUnlockOrderRemovesLockBeforeProof(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	writeLockFile(t, lockPath, id)
 
-	if !h.b.lock.Locked() {
+	if !h.b.LockNow().Locked() {
 		t.Fatal("want locked with the lock file present")
 	}
 	if err := os.Remove(lockPath); err != nil {
 		t.Fatal(err)
 	}
 	// The latch survives the file's deletion (AC5); no proof exists yet.
-	if !h.b.lock.Locked() {
+	if !h.b.LockNow().Locked() {
 		t.Fatal("a latched broker must stay locked after the lock file is deleted")
 	}
 	writeUnlockProof(t, unlockPath, id, UnlockMAC(h.auditKey, id))
-	if h.b.lock.Locked() {
+	if h.b.LockNow().Locked() {
 		t.Fatal("want unlocked once the valid proof appears")
 	}
-	if h.b.lock.Locked() {
+	if h.b.LockNow().Locked() {
 		t.Fatal("want still unlocked on the next check")
 	}
 	// The request path agrees: the next request proceeds.
@@ -327,7 +327,7 @@ func TestUnparsableAndUnreadableLockFilesStayLocked(t *testing.T) {
 func TestBrokenAuditWhileLockedGives503(t *testing.T) {
 	h, _, lockPath, _ := lockHarness(t)
 	writeLockFile(t, lockPath, strings.Repeat("a", 64))
-	h.b.audit = closingLog(t)
+	h.b.setAudit(closingLog(t))
 
 	// The first request still passes the audit check (nothing has failed
 	// yet) and answers 423; its own deny entry fails to write and trips the

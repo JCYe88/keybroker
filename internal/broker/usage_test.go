@@ -385,7 +385,7 @@ func TestDefaultTokenChargesNoAgentKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newHarness(t, nil, nil)
-	h.b.usage = bu
+	h.b.setUsage(bu)
 	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != 200 {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}

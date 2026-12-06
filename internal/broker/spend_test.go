@@ -87,7 +87,7 @@ func TestUnpricedModelOnSpendCappedServiceDenied(t *testing.T) {
 	if len(entries) != 1 || entries[0].Decision != "deny" || entries[0].Status != 403 {
 		t.Errorf("audit entries = %+v, want one deny entry with 403", entries)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 0 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 0 {
 		t.Errorf("spend charged = %d, want 0 for a denied request", got)
 	}
 }
@@ -101,7 +101,7 @@ func TestWildcardPriceAppliesAndExactPriceWins(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 1_000_000 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 1_000_000 {
 		t.Errorf("* price: spend = %d micro-dollars, want 1000000", got)
 	}
 	// Listed model uses its own price: 1M input at 2.50/MTok = $2.50.
@@ -109,7 +109,7 @@ func TestWildcardPriceAppliesAndExactPriceWins(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 3_500_000 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 3_500_000 {
 		t.Errorf("exact price: spend = %d micro-dollars, want 3500000 (1.00 + 2.50)", got)
 	}
 }
@@ -136,7 +136,7 @@ func TestUnpriceablePathDeniedOnSpendCappedService(t *testing.T) {
 	if h.hits.Load() != 1 {
 		t.Fatalf("upstream hits = %d, want 1 (only the GET)", h.hits.Load())
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 0 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 0 {
 		t.Errorf("spend = %d after a free GET, want 0", got)
 	}
 }
@@ -166,7 +166,7 @@ func TestNoSpendCapSkipsAllPricing(t *testing.T) {
 	if h.hits.Load() != 3 {
 		t.Fatalf("upstream hits = %d, want 3", h.hits.Load())
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 0 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 0 {
 		t.Errorf("spend = %d without a cap, want 0", got)
 	}
 }
@@ -180,7 +180,7 @@ func TestOpenAINonStreamChargesExactCost(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 2573 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 2573 {
 		t.Errorf("spend = %d micro-dollars, want 2573", got)
 	}
 	entries := h.auditEntries(t)
@@ -218,7 +218,7 @@ func TestOpenAIStreamChargesFinalUsageChunk(t *testing.T) {
 	if got := rec.Body.String(); got != sse {
 		t.Errorf("client received %q, want the stream bytes unchanged", got)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 1500 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 1500 {
 		t.Errorf("spend = %d micro-dollars, want 1500", got)
 	}
 }
@@ -250,7 +250,7 @@ func TestEmbeddingsWithoutCompletionTokensChargesInput(t *testing.T) {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
 	// 1000 * 2.50 / MTok = 2500 micro-dollars.
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 2500 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 2500 {
 		t.Errorf("spend = %d micro-dollars, want 2500", got)
 	}
 }
@@ -266,7 +266,7 @@ func TestAnthropicNonStreamChargesCacheAsInput(t *testing.T) {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
 	// input 100+50+25=175 at 3.00/MTok = 525; output 10 at 15.00/MTok = 150.
-	if got := h.b.usage.SpendToday("anthropic", time.Now()); got != 675 {
+	if got := h.b.UsageNow().SpendToday("anthropic", time.Now()); got != 675 {
 		t.Errorf("spend = %d micro-dollars, want 675", got)
 	}
 }
@@ -294,7 +294,7 @@ func TestAnthropicStreamTakesInputFromMessageStartOutputFromLastDelta(t *testing
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
 	// input 100+40+10=150 at 3.00 = 450; last delta output 12 at 15.00 = 180.
-	if got := h.b.usage.SpendToday("anthropic", time.Now()); got != 630 {
+	if got := h.b.UsageNow().SpendToday("anthropic", time.Now()); got != 630 {
 		t.Errorf("spend = %d micro-dollars, want 630", got)
 	}
 	if got := rec.Body.String(); got != sse {
@@ -357,7 +357,7 @@ func TestSpendCapReachedDeniesWithoutUpstreamCall(t *testing.T) {
 			t.Fatalf("default token: status %d body %s, want 200", rec.Code, rec.Body)
 		}
 		// The agent charge landed on its own key, the default's on the service key.
-		if got := h.b.usage.SpendToday("openai/pi", time.Now()); got != 1000 {
+		if got := h.b.UsageNow().SpendToday("openai/pi", time.Now()); got != 1000 {
 			t.Errorf("agent spend = %d, want 1000", got)
 		}
 	})
@@ -387,7 +387,7 @@ func TestSpendCapOvershootStillDeliversAndCharges(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 2573 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 2573 {
 		t.Errorf("overshoot request not charged: spend = %d, want 2573", got)
 	}
 	if rec := h.doBody("/s/openai/v1/chat/completions", `{"model":"gpt-4o","messages":[]}`); rec.Code != http.StatusTooManyRequests {
@@ -425,7 +425,7 @@ func TestUnknownUsageBlocksServiceUntilLocalMidnight(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h.b.usage = u
+			h.b.setUsage(u)
 			var stderr strings.Builder
 			h.b.stderr = &stderr
 
@@ -491,10 +491,10 @@ func TestNon2xxWithoutUsageChargesZeroAndDoesNotBlock(t *testing.T) {
 	if rec.Code != 401 {
 		t.Fatalf("status %d, want the upstream 401 passed through", rec.Code)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 0 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 0 {
 		t.Errorf("spend = %d, want 0", got)
 	}
-	if got := h.b.usage.SpendBlockedToday("openai", time.Now()); got {
+	if got := h.b.UsageNow().SpendBlockedToday("openai", time.Now()); got {
 		t.Error("service blocked after a non-2xx without usage, want not blocked")
 	}
 	// The next request still goes through.
@@ -525,7 +525,7 @@ func TestUsageReaderSeesRawBytesClientSeesRedacted(t *testing.T) {
 	}
 	// 10 tokens at 2.50/MTok = 25 micro-dollars: the accumulator parsed
 	// the raw bytes, redaction did not eat the usage.
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 25 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 25 {
 		t.Errorf("spend = %d micro-dollars, want 25", got)
 	}
 }
@@ -548,10 +548,10 @@ func TestCostOverflowTreatsUsageUnknown(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d body %s, want 200 delivered", rec.Code, rec.Body)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 0 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 0 {
 		t.Errorf("spend = %d after overflow, want 0 (unknown, not charged)", got)
 	}
-	if !h.b.usage.SpendBlockedToday("openai", time.Now()) {
+	if !h.b.UsageNow().SpendBlockedToday("openai", time.Now()) {
 		t.Error("service not blocked after an overflowing cost")
 	}
 }
@@ -629,7 +629,7 @@ func TestOpenAIStreamBytePerWriteChargesExactly(t *testing.T) {
 	if got := rec.Body.String(); got != openAIStreamSSE {
 		t.Errorf("client received %q, want the stream bytes unchanged", got)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 1500 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 1500 {
 		t.Errorf("spend = %d micro-dollars, want 1500", got)
 	}
 }
@@ -652,7 +652,7 @@ func TestAnthropicStreamBytePerWriteChargesExactly(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
-	if got := h.b.usage.SpendToday("anthropic", time.Now()); got != 630 {
+	if got := h.b.UsageNow().SpendToday("anthropic", time.Now()); got != 630 {
 		t.Errorf("spend = %d micro-dollars, want 630", got)
 	}
 }
@@ -677,10 +677,10 @@ func TestOpenAIStreamFinalLineSplitAcrossWrites(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 1500 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 1500 {
 		t.Errorf("spend = %d micro-dollars, want 1500", got)
 	}
-	if h.b.usage.SpendBlockedToday("openai", time.Now()) {
+	if h.b.UsageNow().SpendBlockedToday("openai", time.Now()) {
 		t.Error("service blocked after a split-line stream; want charged and unblocked")
 	}
 }
@@ -707,10 +707,10 @@ func TestOpenAIStreamOversizedLineInSmallWrites(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("first request: status %d body %s, want 200 delivered", rec.Code, rec.Body)
 	}
-	if !h.b.usage.SpendBlockedToday("openai", time.Now()) {
+	if !h.b.UsageNow().SpendBlockedToday("openai", time.Now()) {
 		t.Error("service not blocked after an oversized SSE line")
 	}
-	if got := h.b.usage.SpendToday("openai", time.Now()); got != 0 {
+	if got := h.b.UsageNow().SpendToday("openai", time.Now()); got != 0 {
 		t.Errorf("spend = %d, want 0 (unknown, not charged)", got)
 	}
 	rec = h.doBody("/s/openai/v1/chat/completions",
@@ -766,7 +766,9 @@ func TestWarnCostUnknownUsesConfiguredZone(t *testing.T) {
 	}
 	var stderr strings.Builder
 	b := &Broker{
-		usage:       u,
+		rt: runtime{
+			usage: u,
+		},
 		stderr:      &stderr,
 		spendWarned: map[string]bool{},
 		now:         func() time.Time { return time.Date(2026, 12, 6, 23, 0, 0, 0, time.UTC) },

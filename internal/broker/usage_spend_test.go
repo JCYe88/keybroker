@@ -137,7 +137,7 @@ func TestDirectoryAtUsagePathDeniesRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	hu.path = mkDirPath(t) // writes into this path fail: it is a directory
-	h.b.usage = hu
+	h.b.setUsage(hu)
 	rec := h.do("GET", "/s/openai/v1/models", h.bearer())
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status %d body %s, want 500 (fail closed)", rec.Code, rec.Body)

@@ -264,7 +264,7 @@ func TestDailyCapHoldsAcrossUTCDateChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.b.usage = u
+	h.b.setUsage(u)
 	h.b.now = func() time.Time { return time.Date(2026, 12, 6, 15, 30, 0, 0, la) }
 
 	for i := 0; i < 2; i++ {
@@ -403,7 +403,7 @@ func wantAuditRefusal(t *testing.T, rec *httptest.ResponseRecorder) {
 // unlogged calls through with real keys.
 func TestAuditFailureBlocksForwarding(t *testing.T) {
 	h := newHarness(t, nil, nil)
-	h.b.audit = closingLog(t)
+	h.b.setAudit(closingLog(t))
 	var stderr bytes.Buffer
 	h.b.stderr = &stderr
 
@@ -432,12 +432,12 @@ func TestAuditFailureBlocksForwarding(t *testing.T) {
 // over-cap request gets 503 and no check runs, so no cap charge lands.
 func TestAuditFailureStopsLaterRequests(t *testing.T) {
 	h := newHarness(t, func(s *config.Service) { s.DailyRequestCap = 1 }, nil)
-	h.b.audit = closingLog(t)
+	h.b.setAudit(closingLog(t))
 
 	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != 503 {
 		t.Fatalf("trip request: want 503, got %d", rec.Code)
 	}
-	before := h.b.usage.Today("openai", time.Now())
+	before := h.b.UsageNow().Today("openai", time.Now())
 	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); !strings.Contains(rec.Body.String(), auditUnavailable) || rec.Code != 503 {
 		t.Fatalf("valid request after trip: want 503, got %d", rec.Code)
 	}
@@ -450,7 +450,7 @@ func TestAuditFailureStopsLaterRequests(t *testing.T) {
 	if h.hits.Load() != 0 {
 		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
 	}
-	if after := h.b.usage.Today("openai", time.Now()); after != before {
+	if after := h.b.UsageNow().Today("openai", time.Now()); after != before {
 		t.Errorf("usage counter moved from %d to %d, refused requests must not charge the cap", before, after)
 	}
 }
@@ -460,7 +460,7 @@ func TestAuditFailureStopsLaterRequests(t *testing.T) {
 // request.
 func TestDenyEntryFailureKeepsDenyStatus(t *testing.T) {
 	h := newHarness(t, nil, nil)
-	h.b.audit = closingLog(t)
+	h.b.setAudit(closingLog(t))
 
 	rec := h.do("GET", "/s/openai/v1/models", map[string]string{"Authorization": "Bearer kb_EXAMPLE"})
 	if rec.Code != http.StatusUnauthorized {
@@ -475,7 +475,7 @@ func TestDenyEntryFailureKeepsDenyStatus(t *testing.T) {
 // everything, because nothing it forwards would be recorded.
 func TestNilAuditLogFailsClosed(t *testing.T) {
 	h := newHarness(t, nil, nil)
-	h.b.audit = nil
+	h.b.setAudit(nil)
 
 	rec := h.do("GET", "/s/openai/v1/models", h.bearer())
 	wantAuditRefusal(t, rec)
@@ -538,7 +538,7 @@ func TestUpstreamFailureEntry(t *testing.T) {
 // many requests arrive after the stop, so the terminal is not flooded.
 func TestAuditFailureStderrOnce(t *testing.T) {
 	h := newHarness(t, nil, nil)
-	h.b.audit = closingLog(t)
+	h.b.setAudit(closingLog(t))
 	var stderr bytes.Buffer
 	h.b.stderr = &stderr
 
@@ -561,8 +561,8 @@ func TestAuditFailureStderrOnce(t *testing.T) {
 // returns an error instead of pretending the entry was written.
 func TestLogNilFailsClosed(t *testing.T) {
 	h := newHarness(t, nil, nil)
-	h.b.audit = nil
-	if err := h.b.log(audit.Entry{Decision: "allow"}); err == nil {
+	h.b.setAudit(nil)
+	if err := h.b.snapshot().log(h.b, audit.Entry{Decision: "allow"}); err == nil {
 		t.Fatal("log with nil audit must return an error")
 	}
 }
@@ -587,7 +587,7 @@ func TestRedactorUnit(t *testing.T) {
 func TestDecoyNeverForwarded(t *testing.T) {
 	h := newHarness(t, nil, nil)
 	decoy := h.addDecoy("old-env-file")
-	before := h.b.usage.Today("openai", time.Now())
+	before := h.b.UsageNow().Today("openai", time.Now())
 
 	rec := h.do("GET", "/s/openai/v1/models", map[string]string{"Authorization": "Bearer " + decoy})
 	if rec.Code != http.StatusUnauthorized {
@@ -596,7 +596,7 @@ func TestDecoyNeverForwarded(t *testing.T) {
 	if h.hits.Load() != 0 {
 		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
 	}
-	if after := h.b.usage.Today("openai", time.Now()); after != before {
+	if after := h.b.UsageNow().Today("openai", time.Now()); after != before {
 		t.Errorf("usage counter moved from %d to %d, a decoy request must not charge the cap", before, after)
 	}
 }
@@ -690,7 +690,7 @@ func TestDecoyInAnyHeader(t *testing.T) {
 				s.AuthFormat = "Bearer {secret}"
 			}, nil)
 			decoy := h.addDecoy(decoyLabel)
-			before := h.b.usage.Today("openai", time.Now())
+			before := h.b.UsageNow().Today("openai", time.Now())
 
 			rec := h.do("GET", "/s/openai/v1/models", tc.headers(t, h, decoy))
 			if rec.Code != http.StatusUnauthorized {
@@ -699,7 +699,7 @@ func TestDecoyInAnyHeader(t *testing.T) {
 			if h.hits.Load() != 0 {
 				t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
 			}
-			if after := h.b.usage.Today("openai", time.Now()); after != before {
+			if after := h.b.UsageNow().Today("openai", time.Now()); after != before {
 				t.Errorf("usage counter moved from %d to %d, a decoy request must not charge the cap", before, after)
 			}
 
@@ -728,7 +728,7 @@ func TestDecoyInAnyHeader(t *testing.T) {
 func TestDecoyInSecondHeaderValue(t *testing.T) {
 	h := newHarness(t, nil, nil)
 	decoy := h.addDecoy("old-env-file")
-	before := h.b.usage.Today("openai", time.Now())
+	before := h.b.UsageNow().Today("openai", time.Now())
 
 	req := httptest.NewRequest("GET", "/s/openai/v1/models", nil)
 	req.Host = config.DefaultListen
@@ -743,7 +743,7 @@ func TestDecoyInSecondHeaderValue(t *testing.T) {
 	if h.hits.Load() != 0 {
 		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
 	}
-	if after := h.b.usage.Today("openai", time.Now()); after != before {
+	if after := h.b.UsageNow().Today("openai", time.Now()); after != before {
 		t.Errorf("usage counter moved from %d to %d, a decoy request must not charge the cap", before, after)
 	}
 
@@ -850,7 +850,7 @@ func TestDecoyAlertEveryHit(t *testing.T) {
 func TestDecoyAlertWhenAuditFailed(t *testing.T) {
 	h := newHarness(t, nil, nil)
 	decoy := h.addDecoy("old-env-file")
-	h.b.audit = closingLog(t)
+	h.b.setAudit(closingLog(t))
 	var stderr bytes.Buffer
 	h.b.stderr = &stderr
 

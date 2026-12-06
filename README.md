@@ -194,7 +194,10 @@ rules and caps you set.
 | `keybroker token add <service> --agent <name> [--cap N]` | Mints a per-agent token; prints it once, stores only its hash. |
 | `keybroker token revoke <service> --agent <name>` | Disables one token without affecting the others. |
 | `keybroker lock` | Panic button: every request gets 423 until `unlock`. Prints a report-and-revoke checklist. |
-| `keybroker unlock` | Clears the lock; asks for the vault passphrase. |
+| `keybroker unlock` | Clears the lock; asks for the vault passphrase. Also unseals a broker started with `run --sealed`. |
+| `keybroker reload` | Re-reads config.json and the vault in a running broker; asks for the passphrase. |
+| `keybroker service install` | Writes the macOS LaunchAgents plist for start at login; prints the launchctl command. |
+| `keybroker service uninstall` | Prints the launchctl bootout command and removes the plist. |
 | `keybroker verify-audit` | Checks the audit log hasn't been edited. |
 | `keybroker verify-audit --show` | Same check, then prints the verified entries as a table. See [Reading the audit log](#reading-the-audit-log). |
 
@@ -373,6 +376,68 @@ custom hosts, and the command to rotate the key
 --show` to see what ran while the key was exposed, then `keybroker unlock`.
 Nothing is sent to any provider automatically.
 
+### Sealed start and reload
+
+A broker started with `keybroker run --sealed` never asks for the
+passphrase. It loads and validates config.json, opens the listener and a
+private control socket, and refuses every proxy request with 423
+(`broker sealed: run keybroker unlock`) until you unlock it. The refusal
+writes no audit entry: the audit key lives inside the vault, which is not
+open yet.
+
+```bash
+./keybroker run --sealed        # what the launchd job runs
+./keybroker unlock              # asks for the passphrase, sends it over the socket
+./keybroker reload              # re-reads config and vault without a restart
+```
+
+The two 423 bodies tell the states apart: `broker sealed: run keybroker
+unlock` means the vault was never opened in this process; `keybroker is
+locked; the owner must run keybroker unlock` is the KB-009 panic button.
+`unlock` handles both: against a sealed broker it sends the passphrase over
+the control socket; against a locked one it runs the proof flow. If a
+broker is sealed and locked at the same time, one `unlock` run does both
+with a single passphrase prompt.
+
+`reload` applies added or removed services without a restart. It prompts
+for the passphrase (the broker needs it to open the vault), re-reads
+config.json, runs the same checks a startup runs, and swaps config and
+secrets atomically: requests in flight finish on the old config, new
+requests see the new one. A removed service's token stops working at once;
+usage counters, the audit log and the lock state carry over. A failed
+reload changes nothing. The listen address cannot change on reload: the
+listener is already bound, so a differing address is refused with
+`listen address changed; restart the broker`.
+
+The control socket is `<home>/broker.sock`, mode `0600`, inside the `0700`
+home directory. Startup refuses to start if the home directory is not
+`0700` and owned by you, or if something that is not a socket sits at the
+socket path (it is left untouched). One JSON request line in, one JSON
+response line out; requests are capped at 4096 bytes with a 5 s deadline,
+one connection at a time, and a wrong passphrase costs the sender a 1 s
+delay. Nothing stores the passphrase. On linux the broker also checks the
+peer's UID; on macOS and elsewhere the 0700 directory plus the 0600 socket
+are the check (see the threat model).
+
+### Start at login (macOS)
+
+```bash
+./keybroker service install     # writes ~/Library/LaunchAgents/dev.keybroker.broker.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.keybroker.broker.plist
+```
+
+`service install` writes the plist (mode `0644`) and prints the exact
+`launchctl bootstrap` command; it does not run launchctl itself. The job
+runs `<your keybroker> run --sealed` at login (`RunAtLoad` true,
+`KeepAlive` false), so the broker starts sealed and every request is
+refused until you run `keybroker unlock` with the passphrase. Its stderr
+goes to `<home>/broker.log`. `KEYBROKER_HOME` is written into the plist
+only if you have it set.
+
+`keybroker service uninstall` prints the `launchctl bootout` command and
+removes the plist. Both commands exit with `start at login is macOS only
+for now` on other platforms.
+
 ### Reading the audit log
 
 An allowed request writes **two entries**: an `"decision":"allow"` line with
@@ -530,7 +595,8 @@ broker as a separate OS user. Both are on the roadmap.
   one service or agent can spend in a day. It is not a billing record, and
   requests already in flight can overshoot it (see known limits)
 - Leaked `.env` and config files, and edited audit logs
-- A hijacked agent that must be stopped now: `keybroker lock` refuses every request with 423 until the passphrase holder runs `keybroker unlock`. An agent that deletes the lock file cannot unlock a running broker (the lock is latched in memory) and still needs the passphrase to start the broker
+- **A hijacked agent that must be stopped now: `keybroker lock` refuses every request with 423 until the passphrase holder runs `keybroker unlock`. An agent that deletes the lock file cannot unlock a running broker (the lock is latched in memory) and still needs the passphrase to start the broker
+- A broker started at login (`run --sealed`) serves nothing until the passphrase arrives over the control socket. The socket lives in the `0700` home directory and is `0600`; startup refuses a home directory that is not `0700` and owned by you, and refuses any non-socket file at the socket path. On linux the broker also reads the peer's UID and refuses a mismatch; on macOS and elsewhere it cannot (the standard library offers no peer-credential call there and keybroker adds no dependencies), so the directory and socket permissions are the only check. A wrong passphrase is answered after a 1 s delay, one connection is handled at a time, and nothing stores the passphrase
 
 **Not protected yet**
 - **Audit entries are not fsynced**, so a power cut can lose the last
@@ -581,8 +647,10 @@ broker as a separate OS user. Both are on the roadmap.
   running as you can edit `config.json` directly and add a token hash of
   its choosing; that token works at the next `run`, like any config change.
   The passphrase only proves that whoever ran the command knew it.
-- **New services need a broker restart.** A lost phantom token means
-  `add --replace`.
+- **New services take effect after `keybroker reload` (or a restart).** A
+  running broker serves the config it loaded. `reload` applies added or
+  removed services without a restart, but a revoked token still needs the
+  reload to take effect. A lost phantom token means `add --replace`.
 - **`migrate-env` reads only the `.env` file you point it at.** Keys sitting
   in your shell environment or in other config files are not detected or
   moved.
@@ -650,6 +718,8 @@ internal/broker/      proxy, phantom tokens, caps, redaction (+ tests)
 internal/vault/       encrypted vault (+ tests)
 internal/audit/       HMAC-chained audit log (+ tests)
 internal/config/      services, presets, validation (+ tests)
+internal/control/     private Unix socket: unlock, reload, status (+ tests)
+internal/service/     macOS LaunchAgents plist for start at login (+ tests)
 internal/envfile/     .env rewriting (+ tests)
 internal/prompt/      hidden terminal input (no dependencies)
 internal/fsutil/      atomic 0600 writes, permission checks
