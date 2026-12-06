@@ -142,10 +142,12 @@ Files live in `~/.keybroker/` (override with `KEYBROKER_HOME`): `config.json`,
 An allowed request writes **two entries**: an `"decision":"allow"` line with
 no `status`, written before keybroker contacts the upstream, then an
 `"decision":"upstream"` line with the upstream's HTTP status after the
-response. The allow line existing without an upstream line means the call was
-authorized but never got an answer back (keybroker crashed, or the upstream
-call itself failed). Logs written before this change have a single `"allow"`
-line carrying the status instead; both forms verify and print.
+response. An allow line with no matching upstream line means keybroker
+stopped mid-request; a failed upstream call writes an upstream line with
+502. Logs written before this change have a single `"allow"` line carrying
+the status instead; both forms verify and print. Entries from concurrent
+requests can interleave, so an allow line and its upstream line are not always
+next to each other.
 
 The `status` field means a different thing depending on the decision:
 
@@ -165,6 +167,20 @@ The `status` field means a different thing depending on the decision:
 `verify-audit --show` prints the verified entries with `BROKER` and
 `UPSTREAM` columns so the two kinds of status never sit in one column. Times
 print in your configured `timezone` (or the computer's zone).
+
+**When the audit log can't be written** the broker refuses all requests with
+503 (full disk, deleted or unrewritable file). That is deliberate: an unlogged
+decision must never let a real key go upstream. You get one line on the
+broker's stderr, and every request gets a 503 body saying the audit log is
+unavailable, until you restart.
+
+To recover, free disk space or fix the file's permissions, then run
+`keybroker verify-audit`. If it passes, you can keep `audit.log` and just
+restart the broker. Only when verification fails should you set the file aside
+(for example `mv audit.log audit.log.old`) and restart, which starts a fresh
+chain. keybroker never repairs a log on its own; `verify-audit` refuses a log
+whose last line was cut off mid-write, so a power cut during a write leaves a
+file you must set aside by hand.
 
 ```
 $ keybroker verify-audit --show
@@ -262,18 +278,10 @@ broker as a separate OS user. Both are on the roadmap.
 - Leaked `.env` and config files, and edited audit logs
 
 **Not protected yet**
-- **The broker refuses all requests when the audit log cannot be written**
-  (full disk, deleted or unrewritable file). That is deliberate: an unlogged
-  decision must never let a real key go upstream. You get one line on the
-  broker's stderr and every request gets a 503 body saying the audit log is
-  unavailable, until you restart. To recover: rename `audit.log` to keep it
-  (for example `mv audit.log audit.log.old`), free disk space or fix the
-  file's permissions, then restart the broker, which starts a fresh chain.
-  keybroker never repairs a log on its own; `verify-audit` refuses a log whose
-  last line was cut off mid-write, so a power cut during a write leaves a
-  file you must set aside by hand.
 - **Audit entries are not fsynced**, so a power cut can lose the last
-  entries even though the surviving chain verifies.
+  entries even though the surviving chain verifies. See [When the audit log
+  can't be written](#when-the-audit-log-cant-be-written) for what happens
+  when a write actually fails.
 - **An attacker with full control of your user account.** They could keylog
   your passphrase, attach a debugger to the broker (`ptrace` is limited by
   default on many Linux distros, and macOS restricts it, but don't rely on
