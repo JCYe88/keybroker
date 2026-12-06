@@ -104,7 +104,9 @@ func TestTokenAddRefusals(t *testing.T) {
 		{"used name", []string{"add", "openai", "--agent", "pi"}},
 		{"revoked name", []string{"add", "openai", "--agent", "old"}},
 		{"default is reserved", []string{"add", "openai", "--agent", "default"}},
-		{"negative cap", []string{"add", "--cap", "-1", "openai", "--agent", "fresh"}},
+		{"negative cap", []string{"add", "openai", "--agent", "fresh", "--cap", "-1"}},
+		{"flag after positional still parses", []string{"add", "openai", "--agent", "fresh", "--cap", "not-a-number"}},
+		{"extra positional refused", []string{"add", "openai", "codex", "--agent", "fresh"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -134,7 +136,7 @@ func TestTokenAddSavesHashOnly(t *testing.T) {
 
 	out, err := captureStdout(t, func() error {
 		return feedStdin(t, "test-passphrase-12\n", func() error {
-			return cmdToken([]string{"add", "--agent", "pi", "--cap", "5", "openai"})
+			return cmdToken([]string{"add", "openai", "--agent", "pi", "--cap", "5"})
 		})
 	})
 	if err != nil {
@@ -209,7 +211,7 @@ func TestTokenRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "--agent", "pi", "openai"}) })
+	out, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "openai", "--agent", "pi"}) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,20 +233,20 @@ func TestTokenRevoke(t *testing.T) {
 	}
 
 	// A second revoke fails.
-	if _, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "--agent", "pi", "openai"}) }); err == nil {
+	if _, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "openai", "--agent", "pi"}) }); err == nil {
 		t.Error("second revoke: expected an error")
 	}
 	// Unknown agent fails.
-	if _, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "--agent", "nobody", "openai"}) }); err == nil {
+	if _, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "openai", "--agent", "nobody"}) }); err == nil {
 		t.Error("unknown agent: expected an error")
 	}
 	// Unknown service fails.
-	if _, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "--agent", "pi", "nope"}) }); err == nil {
+	if _, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "nope", "--agent", "pi"}) }); err == nil {
 		t.Error("unknown service: expected an error")
 	}
 
 	// --agent default revokes the original token.
-	out, err = captureStdout(t, func() error { return cmdToken([]string{"revoke", "--agent", "default", "openai"}) })
+	out, err = captureStdout(t, func() error { return cmdToken([]string{"revoke", "openai", "--agent", "default"}) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +260,7 @@ func TestTokenRevoke(t *testing.T) {
 	if cfg.Services["openai"].Revoked == "" {
 		t.Error("default token revoked timestamp is empty")
 	}
-	if _, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "--agent", "default", "openai"}) }); err == nil {
+	if _, err := captureStdout(t, func() error { return cmdToken([]string{"revoke", "openai", "--agent", "default"}) }); err == nil {
 		t.Error("second default revoke: expected an error")
 	}
 }

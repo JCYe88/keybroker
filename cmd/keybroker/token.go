@@ -38,13 +38,19 @@ func cmdTokenAdd(args []string) error {
 	fs.SetOutput(io.Discard) // the error returned below already shows the usage line
 	agent := fs.String("agent", "", "name for the new agent token")
 	capN := fs.Int("cap", 0, "max requests per day for this agent (0 = no agent cap)")
-	if err := fs.Parse(args); err != nil {
+	// Split on the service name so the flags after it parse (see
+	// splitTokenArgs).
+	positional, flagArgs := splitTokenArgs(args)
+	if err := fs.Parse(flagArgs); err != nil {
 		return fmt.Errorf("%w; usage: keybroker token add <service> --agent <name> [--cap N]", err)
 	}
-	if fs.NArg() != 1 {
+	if len(positional) != 1 {
+		if len(positional) > 1 {
+			return fmt.Errorf("unexpected argument %q; usage: keybroker token add <service> --agent <name> [--cap N]", positional[1])
+		}
 		return errors.New("usage: keybroker token add <service> --agent <name> [--cap N]")
 	}
-	service := fs.Arg(0)
+	service := positional[0]
 	if *agent == "" {
 		return errors.New("usage: keybroker token add <service> --agent <name> [--cap N]; the agent name is required")
 	}
@@ -106,6 +112,24 @@ func checkTokenTarget(cfg *config.Config, service, agent string) (*config.Servic
 	return svc, nil
 }
 
+// splitTokenArgs separates the one positional service name from the flag
+// arguments. The usage line is `token add <service> --agent <name>`, and
+// Go's flag package stops at the first positional argument, so the split
+// happens on the first argument that is not a flag. Flags after the
+// positional ("--cap 5") are flags again; "--" ends flag parsing and every
+// argument after it is positional.
+func splitTokenArgs(args []string) (positional, flags []string) {
+	for i, a := range args {
+		if a == "--" {
+			return append(args[:i], args[i+1:]...), nil
+		}
+		if !strings.HasPrefix(a, "-") {
+			return args[i : i+1], append(append([]string{}, args[:i]...), args[i+1:]...)
+		}
+	}
+	return nil, args
+}
+
 // mintAgentToken mints one agent token for a service: it generates a
 // phantom token, records only its SHA-256 hash plus the name, cap and
 // timestamps in the service's agent list, and saves the config. Nothing
@@ -152,13 +176,19 @@ func cmdTokenRevoke(args []string) error {
 	fs := flag.NewFlagSet("token revoke", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // the error returned below already shows the usage line
 	agent := fs.String("agent", "", "name of the agent token to revoke")
-	if err := fs.Parse(args); err != nil {
+	// Split on the service name so the flags after it parse (see
+	// splitTokenArgs).
+	positional, flagArgs := splitTokenArgs(args)
+	if err := fs.Parse(flagArgs); err != nil {
 		return fmt.Errorf("%w; usage: keybroker token revoke <service> --agent <name>", err)
 	}
-	if fs.NArg() != 1 {
+	if len(positional) != 1 {
+		if len(positional) > 1 {
+			return fmt.Errorf("unexpected argument %q; usage: keybroker token revoke <service> --agent <name>", positional[1])
+		}
 		return errors.New("usage: keybroker token revoke <service> --agent <name>")
 	}
-	service := fs.Arg(0)
+	service := positional[0]
 	if *agent == "" {
 		return errors.New("usage: keybroker token revoke <service> --agent <name>; the agent name is required")
 	}

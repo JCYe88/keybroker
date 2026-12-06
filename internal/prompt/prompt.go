@@ -16,7 +16,14 @@ import (
 	"strings"
 )
 
-var stdin = bufio.NewReader(os.Stdin)
+// stdin tracks the os.Stdin the buffered reader below was built on, so a
+// caller that swaps os.Stdin (the test suite feeding a passphrase) gets a
+// fresh reader instead of one bound to the old file. On a real terminal it
+// never changes, so sequential prompts keep their buffered behavior.
+var (
+	stdin     = bufio.NewReader(os.Stdin)
+	stdinFile = os.Stdin
+)
 
 // Hidden prints label to stderr and reads one line without echoing it.
 func Hidden(label string) (string, error) {
@@ -37,18 +44,15 @@ func Hidden(label string) (string, error) {
 	return readLine()
 }
 
-// readLine reads one line. On a terminal it uses the package-level buffered
-// stdin; when stdin is not a terminal it reads the current os.Stdin, so a
-// caller that swaps os.Stdin for the life of one command (the test suite
-// feeding a passphrase) is not stuck with a reader captured at init.
+// readLine reads one line from stdin, rebuilding the buffered reader when
+// os.Stdin was replaced since the last call so sequential prompts share
+// one buffer.
 func readLine() (string, error) {
-	var r *bufio.Reader
-	if isTerminal() {
-		r = stdin
-	} else {
-		r = bufio.NewReader(os.Stdin)
+	if stdinFile != os.Stdin {
+		stdin = bufio.NewReader(os.Stdin)
+		stdinFile = os.Stdin
 	}
-	line, err := r.ReadString('\n')
+	line, err := stdin.ReadString('\n')
 	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
 		return "", fmt.Errorf("read input: %w", err)
 	}
@@ -58,8 +62,8 @@ func readLine() (string, error) {
 // Line reads one visible line (for yes/no questions).
 func Line(label string) (string, error) {
 	fmt.Fprint(os.Stderr, label)
-	line, err := stdin.ReadString('\n')
-	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
+	line, err := readLine()
+	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(line), nil
