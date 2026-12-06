@@ -80,7 +80,7 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 
 ### KB-013: Release and launch (status: in progress)
 - [x] License chosen (Joey's decision). Apache-2.0.
-- [x] Release builds for macOS and Linux with checksums and GitHub attestations; Homebrew tap (updated by hand).
+- [ ] Release builds for macOS and Linux with checksums and GitHub attestations; Homebrew formula template (tap updated by hand). Ticked after the first release works.
 - [ ] README quick start that works in two minutes; demo recording of a blocked prompt-injection attempt.
 - [ ] Repo made public only after KB-001 to KB-006 are done.
 

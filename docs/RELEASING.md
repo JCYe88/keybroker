@@ -8,8 +8,8 @@ by hand.
 
    ```bash
    git checkout main && git pull
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag v0.1.0
+   git push origin v0.1.0
    ```
 
    Only plain `vMAJOR.MINOR.PATCH` (optional `-suffix`) tags release; the
@@ -17,7 +17,7 @@ by hand.
 
 2. **Wait for the workflow.** GitHub → Actions → "release". The `test` job
    runs the checks first, then the `release` job builds four archives
-   (`keybroker_vX.Y.Z_darwin_amd64.tar.gz`, `..._darwin_arm64.tar.gz`,
+   (`keybroker_v0.1.0_darwin_amd64.tar.gz`, `..._darwin_arm64.tar.gz`,
    `..._linux_amd64.tar.gz`, `..._linux_arm64.tar.gz`), writes `SHA256SUMS`,
    attests each archive with GitHub build provenance, and creates the draft
    release. If a step fails, nothing is published; fix forward with a new tag.
@@ -27,12 +27,12 @@ by hand.
 
    ```bash
    sha256sum -c --ignore-missing SHA256SUMS
-   gh attestation verify keybroker_v0.2.0_linux_amd64.tar.gz --repo JCYe88/keybroker
+   gh attestation verify keybroker_v0.1.0_linux_amd64.tar.gz --repo JCYe88/keybroker
    ```
 
-   The attestation check must say the signature was created by a workflow run
-   of `JCYe88/keybroker` and matched the tag you pushed. If it fails, do not
-   publish; investigate first.
+   The check must pass and name a workflow in JCYe88/keybroker. By default it
+   checks that the file was built by a workflow of that repository, not which
+   tag it came from. If it fails, do not publish; investigate first.
 
 4. **Publish the draft.** On the release page, click "Publish release".
 
@@ -44,7 +44,7 @@ by hand.
 
    ```bash
    git add Formula/keybroker.rb
-   git commit -m "keybroker v0.2.0"
+   git commit -m "keybroker v0.1.0"
    git push
    ```
 

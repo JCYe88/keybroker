@@ -11,6 +11,8 @@
 # release page, then commits the tap. There is no automation and no token;
 # see docs/RELEASING.md for the steps.
 class Keybroker < Formula
+  desc "Let AI agents use API keys without seeing them"
+  homepage "https://github.com/JCYe88/keybroker"
   version "VERSION"
   license "Apache-2.0"
 
