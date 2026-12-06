@@ -63,15 +63,15 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 - [x] `lock` prints a "report and revoke" checklist: each service, its provider's key-revocation page, and the commands to rotate the key. Where a provider supports leaked-key reporting, the checklist says how; nothing is sent automatically.
 - [x] Decision made (D1): `lock` reaches the running broker through a lock file the broker checks per request, latched in memory once seen; only a valid unlock proof clears the latch.
 
-### KB-010: Spend caps for AI APIs (status: review)
+### KB-010: Spend caps for AI APIs (status: done)
 - [x] For OpenAI-compatible and Anthropic responses, the broker reads token usage (non-streaming JSON and the final usage event in streams) and adds cost from a per-model price table in config. Local models are priced by the user (for example a `"*"` entry at 0).
 - [x] Each service and each agent can have a daily dollar cap. A request is refused (429) once the cap is reached.
 - [x] README states the overshoot limit: every request already in flight when the cap is reached can exceed it, because cost is known only after the response.
 - [x] Decision made: user-maintained price table in config; no shipped prices.
 
-### KB-011: OpenAI-compatible presets (status: todo)
-- [ ] `openai-compatible` preset for LiteLLM, vLLM and similar servers: requires `--upstream`; allows `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/embeddings`; verify path `GET /v1/models`.
-- [ ] README section for using keybroker with a coding agent's model config (base URL plus `kb_` token).
+### KB-011: OpenAI-compatible presets (status: review)
+- [x] `openai-compatible` preset for LiteLLM, vLLM and similar servers: requires `--upstream`; allows `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/embeddings`; verify path `GET /v1/models`.
+- [x] README section for using keybroker with a coding agent's model config (base URL plus `kb_` token).
 
 ### KB-012: Start at login and reload (status: needs decision)
 - [ ] `keybroker reload` applies added or removed services without restarting.

@@ -69,6 +69,14 @@ func TestPresetsAreValid(t *testing.T) {
 	for name, p := range Presets() {
 		p.Name = name
 		p.PhantomSHA256 = strings.Repeat("b", 64)
+		if p.Upstream == "" {
+			// Presets that require the user to supply the upstream (for example
+			// openai-compatible) are not valid services until --upstream fills
+			// it in; validate them with a stand-in so the remaining fields stay
+			// checked. The empty upstream itself is pinned by
+			// TestOpenAICompatiblePreset.
+			p.Upstream = "https://preset.example.invalid"
+		}
 		if err := p.Validate(); err != nil {
 			t.Errorf("preset %s invalid: %v", name, err)
 		}
@@ -566,5 +574,131 @@ func TestConfigWithoutAgentsUnchanged(t *testing.T) {
 	second := mustRead(t, path)
 	if string(second) != string(first) {
 		t.Errorf("round-tripped config differs:\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+}
+
+// TestOpenAICompatiblePreset pins the KB-011 preset field by field. The
+// threat the narrow rules defend against is a hijacked agent calling file
+// upload, fine-tune or admin routes with the real key: any method/path pair
+// outside the four pinned rules is denied by the broker for a service built
+// from this preset (see the broker test). The empty Upstream is the point of
+// the preset: the user must pass --upstream, so a key can never be pinned to
+// a host keybroker guessed.
+func TestOpenAICompatiblePreset(t *testing.T) {
+	p, ok := Presets()["openai-compatible"]
+	if !ok {
+		t.Fatal("preset openai-compatible is missing")
+	}
+	if p.Upstream != "" {
+		t.Errorf("Upstream = %q, want empty: the user must pass --upstream", p.Upstream)
+	}
+	if p.AuthHeader != "Authorization" {
+		t.Errorf("AuthHeader = %q, want %q", p.AuthHeader, "Authorization")
+	}
+	if p.AuthFormat != "Bearer {secret}" {
+		t.Errorf("AuthFormat = %q, want %q", p.AuthFormat, "Bearer {secret}")
+	}
+	if p.DailyRequestCap != 1000 {
+		t.Errorf("DailyRequestCap = %d, want 1000", p.DailyRequestCap)
+	}
+	if p.CostFormat != CostFormatOpenAI {
+		t.Errorf("CostFormat = %q, want %q", p.CostFormat, CostFormatOpenAI)
+	}
+	if p.VerifyPath != "/v1/models" {
+		t.Errorf("VerifyPath = %q, want %q", p.VerifyPath, "/v1/models")
+	}
+	// EnvVar and BaseURLEnv must stay empty so PresetForEnvVar and
+	// migrate-env can never map a key onto this preset.
+	if p.EnvVar != "" {
+		t.Errorf("EnvVar = %q, want empty", p.EnvVar)
+	}
+	if p.BaseURLEnv != "" {
+		t.Errorf("BaseURLEnv = %q, want empty", p.BaseURLEnv)
+	}
+	// The suffix must match the allow rules' /v1 prefix: BaseURL builds the
+	// URL `list` and `add` print, and a client pointed at it must land on an
+	// allowed path.
+	if p.BaseURLSuffix != "/v1" {
+		t.Errorf("BaseURLSuffix = %q, want %q", p.BaseURLSuffix, "/v1")
+	}
+	// Exactly four rules, one method each.
+	got := map[string]bool{}
+	for _, r := range p.Allow {
+		if len(r.Methods) != 1 {
+			t.Errorf("rule for %q names %d methods, want exactly 1", r.PathPrefix, len(r.Methods))
+		}
+		for _, m := range r.Methods {
+			got[m+" "+r.PathPrefix] = true
+		}
+	}
+	want := map[string]bool{
+		"GET /v1/models":            true,
+		"POST /v1/chat/completions": true,
+		"POST /v1/completions":      true,
+		"POST /v1/embeddings":       true,
+	}
+	if len(got) != len(want) {
+		t.Errorf("preset has %d rule pairs, want %d: %v", len(got), len(want), got)
+	}
+	for pair := range want {
+		if !got[pair] {
+			t.Errorf("missing allowed pair %q", pair)
+		}
+	}
+	for pair := range got {
+		if !want[pair] {
+			t.Errorf("unexpected allowed pair %q", pair)
+		}
+	}
+	// With the upstream supplied, the preset must be a valid service.
+	p.Name = "openai-compatible"
+	p.PhantomSHA256 = strings.Repeat("b", 64)
+	p.Upstream = "https://llm.example.invalid"
+	if err := p.Validate(); err != nil {
+		t.Errorf("preset with upstream supplied is invalid: %v", err)
+	}
+}
+
+// TestOpenAICompatibleBaseURL proves the printed local URL for a service
+// from the openai-compatible preset ends in /v1, so a client pointed at it
+// appends its paths (like /chat/completions) onto an allowed rule instead
+// of a 403.
+func TestOpenAICompatibleBaseURL(t *testing.T) {
+	p := Presets()["openai-compatible"]
+	p.Name = "litellm"
+	c := New()
+	got := c.BaseURL(&p)
+	wantSuffix := "/s/litellm/v1"
+	if !strings.HasSuffix(got, wantSuffix) {
+		t.Errorf("BaseURL = %q, want it to end in %q", got, wantSuffix)
+	}
+	if !strings.HasPrefix(got, "http://"+DefaultListen) {
+		t.Errorf("BaseURL = %q, want it to start with %q", got, "http://"+DefaultListen)
+	}
+}
+
+// TestPresetForEnvVarNeverYieldsOpenAICompatible proves migrate-env can never
+// map a key onto the openai-compatible preset: no preset's env var resolves
+// to it, and an empty env var matches nothing (the preset ships an empty
+// EnvVar).
+func TestPresetForEnvVarNeverYieldsOpenAICompatible(t *testing.T) {
+	for name, p := range Presets() {
+		if p.EnvVar == "" {
+			continue
+		}
+		got, ok := PresetForEnvVar(p.EnvVar)
+		if !ok {
+			t.Errorf("preset %s env var %q does not resolve", name, p.EnvVar)
+			continue
+		}
+		if got == "openai-compatible" {
+			t.Errorf("PresetForEnvVar(%q) = openai-compatible; migrate-env must never map a key onto it", p.EnvVar)
+		}
+		if got != name {
+			t.Errorf("PresetForEnvVar(%q) = %q, want %q", p.EnvVar, got, name)
+		}
+	}
+	if _, ok := PresetForEnvVar(""); ok {
+		t.Error(`PresetForEnvVar("") matched a preset; an empty env var must match nothing`)
 	}
 }
