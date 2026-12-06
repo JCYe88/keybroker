@@ -605,7 +605,7 @@ func TestDecoyNeverForwarded(t *testing.T) {
 func TestDecoyResponseMatchesUnknownToken(t *testing.T) {
 	h := newHarness(t, nil, nil)
 	decoy := h.addDecoy("old-env-file")
-		randomToken, _, err := NewPhantom()
+	randomToken, _, err := NewPhantom()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -716,6 +716,45 @@ func TestDecoyInAnyHeader(t *testing.T) {
 				t.Errorf("reason %q does not name the decoy label", got[0].Reason)
 			}
 		})
+	}
+}
+
+// TestDecoyInSecondHeaderValue proves the decoy scan checks every value of
+// a header, not only the first: a decoy sent as the second X-Api-Key value
+// next to a valid phantom in the first is still denied, audited as a decoy,
+// never forwarded and never charged.
+func TestDecoyInSecondHeaderValue(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	decoy := h.addDecoy("old-env-file")
+	before := h.b.usage.Today("openai", time.Now())
+
+	req := httptest.NewRequest("GET", "/s/openai/v1/models", nil)
+	req.Host = config.DefaultListen
+	req.Header.Add("X-Api-Key", h.phantom) // first value: a valid phantom token
+	req.Header.Add("X-Api-Key", decoy)     // second value: the decoy
+	rec := httptest.NewRecorder()
+	h.b.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d body %s, want 401", rec.Code, rec.Body)
+	}
+	if h.hits.Load() != 0 {
+		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+	}
+	if after := h.b.usage.Today("openai", time.Now()); after != before {
+		t.Errorf("usage counter moved from %d to %d, a decoy request must not charge the cap", before, after)
+	}
+
+	var got []audit.Entry
+	n, err := audit.Walk(h.audit, h.auditKey, func(e audit.Entry) error {
+		got = append(got, e)
+		return nil
+	})
+	if err != nil || n != 1 || len(got) != 1 {
+		t.Fatalf("walk: n=%d err=%v", n, err)
+	}
+	if got[0].Decision != "decoy" {
+		t.Errorf("decision = %q, want decoy", got[0].Decision)
 	}
 }
 

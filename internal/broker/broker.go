@@ -377,10 +377,11 @@ func trimBearer(v string) string {
 // presented in Authorization, X-Api-Key or any configured service's
 // auth_header, or nil when no presented token is a decoy.
 //
-// It scans every one of those headers even after a match: a decoy in ANY
-// of them marks the whole request, so a caller cannot hide the decoy next
-// to a valid phantom token. Threat: an attacker or a hijacked agent that
-// sends a planted token must trip the tripwire whichever header it lands
+// It scans every value of every one of those headers, even after a match:
+// a decoy in ANY of them marks the whole request, so a caller cannot hide
+// the decoy in a second value of a header that already carries a valid
+// phantom token. Threat: an attacker or a hijacked agent that sends a
+// planted token must trip the tripwire whichever header or value it lands
 // in.
 func (b *Broker) scanDecoy(r *http.Request) *config.Decoy {
 	if len(b.cfg.Decoys) == 0 {
@@ -394,12 +395,14 @@ func (b *Broker) scanDecoy(r *http.Request) *config.Decoy {
 	}
 	var match *config.Decoy
 	for _, h := range headers {
-		v := trimBearer(strings.TrimSpace(r.Header.Get(h)))
-		if v == "" {
-			continue
-		}
-		if m := MatchDecoy(v, b.cfg.Decoys); m != nil {
-			match = m // keep scanning: the last match wins, so header order cannot hide a decoy
+		for _, raw := range r.Header.Values(h) {
+			v := trimBearer(strings.TrimSpace(raw))
+			if v == "" {
+				continue
+			}
+			if m := MatchDecoy(v, b.cfg.Decoys); m != nil {
+				match = m // keep scanning: the last match wins, so nothing later can hide a decoy
+			}
 		}
 	}
 	return match
