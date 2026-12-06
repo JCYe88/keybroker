@@ -3,7 +3,6 @@ package broker
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -540,13 +539,6 @@ func TestLogNilFailsClosed(t *testing.T) {
 	h.b.audit = nil
 	if err := h.b.log(audit.Entry{Decision: "allow"}); err == nil {
 		t.Fatal("log with nil audit must return an error")
-	}
-}
-
-func TestErrFailingTransportRoundTrip(t *testing.T) {
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://127.0.0.1/v1/x", nil)
-	if _, err := (errFailingTransport{}).RoundTrip(req); err == nil {
-		t.Fatal("errFailingTransport must return an error")
 	}
 }
 

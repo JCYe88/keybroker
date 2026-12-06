@@ -264,7 +264,10 @@ func TestAppendFailureIsSticky(t *testing.T) {
 	if !errors.Is(second, first) {
 		t.Errorf("second error %v does not wrap the first %v", second, first)
 	}
-	raw, _ := os.ReadFile(path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if lines := strings.Count(strings.TrimRight(string(raw), "\n"), "\n") + 1; lines != 1 {
 		t.Errorf("file holds %d lines, want 1 (failed appends must write nothing)", lines)
 	}
