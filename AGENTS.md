@@ -60,6 +60,8 @@ Changes to these need a "Security impact" section in the pull request that names
 8. **No drive-by changes.** List problems you notice outside the task in the report.
 9. **Keep docs true.** If behavior changes, update README.md (usage, threat model, known limits) in the same pull request.
 10. **Audit log and config formats are contracts.** Do not rename or remove JSON fields without a migration plan in the spec; old audit logs must still verify.
+11. **This file wins over skills.** If an installed skill (for example a Go best-practices skill) conflicts with AGENTS.md, ANTI-SLOP.md or SECURITY.md, follow these files and mention the conflict in the chunk report.
+12. **No tool installs without approval.** Do not run `go install`, `brew`, `npx`, `pip` or any other installer, even when a skill suggests it. Ask Joey in the chunk report instead.
 
 ## Go conventions
 
