@@ -81,6 +81,41 @@ func TestAuditRowBrokerUpstreamRules(t *testing.T) {
 	}
 }
 
+// TestAuditRowUpstreamAndAllowRows pins how each decision prints: KB-006
+// "upstream" rows show the upstream status under UPSTREAM, new "allow" rows
+// (no status yet) show "-" in both status columns, and old pre-KB-006 logs
+// keep their single allow row with the upstream status under UPSTREAM.
+func TestAuditRowUpstreamAndAllowRows(t *testing.T) {
+	loc := time.UTC
+	upstream := audit.Entry{Seq: 1, Time: "2026-01-02T03:04:05Z", Service: "openai", Method: "GET",
+		Path: "/v1/models", Decision: "upstream", Status: 200}
+	allowNoStatus := audit.Entry{Seq: 2, Time: "2026-01-02T03:04:06Z", Service: "openai", Method: "GET",
+		Path: "/v1/models", Decision: "allow"}
+	allowOld := audit.Entry{Seq: 3, Time: "2026-01-02T03:04:07Z", Service: "openai", Method: "POST",
+		Path: "/v1/chat/completions", Decision: "allow", Status: 401}
+	upstreamFailed := audit.Entry{Seq: 4, Time: "2026-01-02T03:04:08Z", Service: "openai", Method: "GET",
+		Path: "/v1/models", Decision: "upstream", Status: 502, Reason: "upstream request failed"}
+
+	cells := func(e audit.Entry) []string { return strings.Split(auditRow(e, loc), "\t") }
+
+	got := cells(upstream)
+	if got[6] != "-" || got[7] != "200" || got[8] != "-" {
+		t.Errorf("upstream row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/200/-", got[6], got[7], got[8])
+	}
+	got = cells(allowNoStatus)
+	if got[6] != "-" || got[7] != "-" || got[8] != "-" {
+		t.Errorf("new allow row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/-/-", got[6], got[7], got[8])
+	}
+	got = cells(allowOld)
+	if got[6] != "-" || got[7] != "401" || got[8] != "-" {
+		t.Errorf("old allow row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/401/-", got[6], got[7], got[8])
+	}
+	got = cells(upstreamFailed)
+	if got[6] != "-" || got[7] != "502" || got[8] != "upstream request failed" {
+		t.Errorf("failed upstream row BROKER/UPSTREAM/REASON = %q/%q/%q, want -/502/upstream request failed", got[6], got[7], got[8])
+	}
+}
+
 func TestEscapeAuditFieldDoublesBackslashes(t *testing.T) {
 	// A path carrying the literal text \x1b must print as \\x1b, so every
 	// backslash in the output starts an escape and the literal text can
