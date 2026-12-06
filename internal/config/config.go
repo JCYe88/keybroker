@@ -43,6 +43,25 @@ type Service struct {
 	VerifyPath string `json:"-"`
 }
 
+// Decoy is a phantom token planted where an attacker or a hijacked agent
+// would look, for example an old .env file. It unlocks nothing: the broker
+// denies any request that carries it, answers exactly like a wrong token so
+// the caller learns nothing, and prints an alert naming the label.
+// Only the SHA-256 hash of the token is stored, never the token, so a
+// leaked config.json reveals nothing usable.
+type Decoy struct {
+	// Label names where the decoy is planted (for example "old-env-file").
+	// It is not a secret: alert and error messages quote it. Validate
+	// enforces 1 to 64 bytes of printable ASCII, no leading or trailing
+	// space, and uniqueness across decoys.
+	Label string `json:"label"`
+	// PhantomSHA256 is the hex SHA-256 hash of the decoy token, exactly 64
+	// lowercase hex characters. The token itself is never stored.
+	PhantomSHA256 string `json:"phantom_sha256"`
+	// Created is the RFC 3339 UTC timestamp of when the decoy was made.
+	Created string `json:"created"`
+}
+
 // Config is the on-disk configuration.
 type Config struct {
 	Version  int                 `json:"version"`
@@ -52,6 +71,9 @@ type Config struct {
 	// that decides when daily request caps reset. Empty means the computer's
 	// local zone. See Validate and Location.
 	Timezone string `json:"timezone,omitempty"`
+	// Decoys are tokens planted as tripwires. Empty for configs without
+	// decoys, which omits the key entirely (see the omitempty tag).
+	Decoys []Decoy `json:"decoys,omitempty"`
 }
 
 // DefaultListen is loopback-only on purpose.
@@ -60,6 +82,7 @@ const DefaultListen = "127.0.0.1:8787"
 var (
 	nameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	headerRE = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	methods  = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true}
 	// Headers that must never carry the injected secret.
 	forbiddenAuthHeaders = map[string]bool{"host": true, "cookie": true, "content-length": true, "transfer-encoding": true, "connection": true}
@@ -340,6 +363,93 @@ func (c *Config) Validate() error {
 	}
 	if err := checkTimezone(c.Timezone); err != nil {
 		return err
+	}
+	if err := c.validateDecoys(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MaxDecoyLabelLen is the largest byte length a decoy label may have.
+const MaxDecoyLabelLen = 64
+
+// validateDecoys checks every decoy in the config. The broker refuses to
+// start on any failure, so a malformed or conflicting decoy can never reach
+// the request path.
+//
+// Checks and the threat each defends against:
+//   - Label: 1 to 64 bytes, printable ASCII only (0x20 to 0x7E), no leading
+//     or trailing space. Threat: control bytes in a label would ride into
+//     the terminal alert (escape-sequence injection) and into audit reason
+//     fields; a label with edge spaces could be duplicated invisibly.
+//   - Labels are unique. Threat: two decoys with one label would make the
+//     alert ambiguous, and `decoy remove` could not tell which to delete.
+//   - phantom_sha256 is exactly 64 lowercase hex characters. Threat: the
+//     broker compares this hash with subtle.ConstantTimeCompare against a
+//     hex SHA-256 of a presented token; any other shape could never match
+//     and would silently turn the decoy into a dead tripwire, so it is
+//     refused at load instead.
+//   - Hashes are unique. Threat: duplicate entries serve no purpose and
+//     would double-count an alert in the log review.
+//   - No decoy hash may equal any service's PhantomSHA256. Threat: token
+//     confusion. If a decoy hash equalled a real service's token hash, a
+//     request carrying the decoy would also match that service's token
+//     check, and the tripwire would unlock a real key.
+func (c *Config) validateDecoys() error {
+	seenLabel := map[string]bool{}
+	seenHash := map[string]bool{}
+	for i, d := range c.Decoys {
+		if err := checkDecoyLabel(d.Label); err != nil {
+			return fmt.Errorf("decoys[%d]: %w", i, err)
+		}
+		if seenLabel[d.Label] {
+			return fmt.Errorf("decoy label %q is used more than once (labels must be unique; each decoy marks one planted place)", d.Label)
+		}
+		seenLabel[d.Label] = true
+		if !sha256RE.MatchString(d.PhantomSHA256) {
+			return fmt.Errorf("decoy %q: phantom_sha256 must be exactly 64 lowercase hex characters (run keybroker decoy create to make a decoy)", d.Label)
+		}
+		if seenHash[d.PhantomSHA256] {
+			return fmt.Errorf("decoy %q repeats another decoy's phantom_sha256 (remove the duplicate)", d.Label)
+		}
+		seenHash[d.PhantomSHA256] = true
+		for name, s := range c.Services {
+			if s != nil && s.PhantomSHA256 == d.PhantomSHA256 {
+				return fmt.Errorf("decoy %q has the same phantom_sha256 as service %q (a decoy must never match a real token; remove one of them)", d.Label, name)
+			}
+		}
+	}
+	return nil
+}
+
+// CheckDecoyLabel validates a decoy label before `decoy create` writes
+// anything. Same rules as the check Validate runs on load, so a bad label
+// fails at the command line instead of turning into a config the broker
+// refuses to start with. See checkDecoyLabel for the threat.
+func CheckDecoyLabel(label string) error {
+	return checkDecoyLabel(label)
+}
+
+// checkDecoyLabel validates one decoy label against the KB-007 rules: 1 to
+// 64 bytes, printable ASCII only (0x20 to 0x7E), no leading or trailing
+// space. Threat: a label reaches the terminal alert and the audit log
+// reason, so control bytes must never pass; edge spaces would make two
+// visually identical labels distinct on disk. The error may quote the label:
+// a label is chosen by the user, never secret.
+func checkDecoyLabel(label string) error {
+	if len(label) == 0 {
+		return errors.New("label must not be empty (use the place you plant the decoy, for example \"old-env-file\")")
+	}
+	if len(label) > MaxDecoyLabelLen {
+		return fmt.Errorf("label %q is %d bytes; maximum is %d", label, len(label), MaxDecoyLabelLen)
+	}
+	if label[0] == ' ' || label[len(label)-1] == ' ' {
+		return fmt.Errorf("label %q must not start or end with a space", label)
+	}
+	for i := 0; i < len(label); i++ {
+		if label[i] < 0x20 || label[i] > 0x7E {
+			return fmt.Errorf("label %q must be printable ASCII (0x20 to 0x7E) only", label)
+		}
 	}
 	return nil
 }

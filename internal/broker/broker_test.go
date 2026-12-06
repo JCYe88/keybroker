@@ -32,6 +32,7 @@ const realKey = "sk-real-SECRET-1234567890abcdef"
 type harness struct {
 	t        *testing.T
 	b        *Broker
+	cfg      *config.Config
 	upstream *httptest.Server
 	phantom  string
 	hits     atomic.Int32
@@ -92,7 +93,29 @@ func newHarness(t *testing.T, mutate func(*config.Service), handler http.Handler
 		t.Fatal(err)
 	}
 	h.b = New(cfg, map[string]string{svc.Name: realKey}, log, u, h.upstream.Client().Transport)
+	h.cfg = cfg
 	return h
+}
+
+// addDecoy registers a decoy in the harness config and returns the decoy
+// token so a test can present it. The config is revalidated so a decoy
+// rule violation fails the test at setup, not inside ServeHTTP.
+func (h *harness) addDecoy(label string) string {
+	t := h.t
+	t.Helper()
+	token, hash, err := NewPhantom()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.Decoys = append(h.cfg.Decoys, config.Decoy{
+		Label:         label,
+		PhantomSHA256: hash,
+		Created:       "2026-01-02T03:04:05Z",
+	})
+	if err := h.cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
 
 func (h *harness) do(method, target string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -553,4 +576,314 @@ func TestRedactorUnit(t *testing.T) {
 	if out.String() != want {
 		t.Fatalf("got %q want %q", out.String(), want)
 	}
+}
+
+// TestDecoyNeverForwarded is the attack test for the tripwire: a decoy on
+// an allowed path with an allowed method must be denied with the same 401 a
+// wrong token gets, must never reach the upstream, and must not charge the
+// daily cap.
+func TestDecoyNeverForwarded(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	decoy := h.addDecoy("old-env-file")
+	before := h.b.usage.Today("openai", time.Now())
+
+	rec := h.do("GET", "/s/openai/v1/models", map[string]string{"Authorization": "Bearer " + decoy})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d body %s, want 401", rec.Code, rec.Body)
+	}
+	if h.hits.Load() != 0 {
+		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+	}
+	if after := h.b.usage.Today("openai", time.Now()); after != before {
+		t.Errorf("usage counter moved from %d to %d, a decoy request must not charge the cap", before, after)
+	}
+}
+
+// TestDecoyResponseMatchesUnknownToken proves D2: at every point of the
+// check chain a decoy request answers exactly what a random unknown kb_
+// token answers (same status, same body), so the caller learns nothing.
+func TestDecoyResponseMatchesUnknownToken(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	decoy := h.addDecoy("old-env-file")
+	randomToken, _, err := NewPhantom()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name   string
+		method string
+		target string
+		host   string
+		hdr    map[string]string
+	}{
+		{name: "bad Host header", method: "GET", target: "/s/openai/v1/models", host: "evil.example.com:8787"},
+		{name: "Origin header set", method: "GET", target: "/s/openai/v1/models", hdr: map[string]string{"Origin": "https://evil.example.com"}},
+		{name: "bad path", method: "GET", target: "/s/openai/v1/../admin"},
+		{name: "unknown service", method: "GET", target: "/s/nope/v1/models"},
+		{name: "valid service", method: "GET", target: "/s/openai/v1/models"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			decoyHdr := map[string]string{"Authorization": "Bearer " + decoy}
+			for k, v := range tc.hdr {
+				decoyHdr[k] = v
+			}
+			decRec := h.request(tc.method, tc.target, tc.host, decoyHdr)
+
+			unkHdr := map[string]string{"Authorization": "Bearer " + randomToken}
+			for k, v := range tc.hdr {
+				unkHdr[k] = v
+			}
+			unkRec := h.request(tc.method, tc.target, tc.host, unkHdr)
+
+			if decRec.Code != unkRec.Code || decRec.Body.String() != unkRec.Body.String() {
+				t.Errorf("decoy answered %d %s, unknown token answered %d %s; they must be identical",
+					decRec.Code, decRec.Body, unkRec.Code, unkRec.Body)
+			}
+		})
+	}
+	if h.hits.Load() != 0 {
+		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+	}
+}
+
+// TestDecoyInAnyHeader proves D3: a decoy in any scanned header marks the
+// whole request, even when another header carries a valid phantom token.
+// Every variant must be denied, never forwarded, and audited as a decoy.
+func TestDecoyInAnyHeader(t *testing.T) {
+	decoyLabel := "old-env-file"
+	cases := []struct {
+		name    string
+		authH   string // service auth header used by this case
+		headers func(t *testing.T, h *harness, decoy string) map[string]string
+	}{
+		{
+			name:  "valid phantom in Authorization, decoy in X-Api-Key",
+			authH: "Authorization",
+			headers: func(t *testing.T, h *harness, decoy string) map[string]string {
+				return map[string]string{"Authorization": "Bearer " + h.phantom, "X-Api-Key": decoy}
+			},
+		},
+		{
+			name:  "valid phantom in X-Api-Key, decoy in Authorization",
+			authH: "Authorization",
+			headers: func(t *testing.T, h *harness, decoy string) map[string]string {
+				return map[string]string{"Authorization": "Bearer " + decoy, "X-Api-Key": h.phantom}
+			},
+		},
+		{
+			name:  "decoy in the service auth_header",
+			authH: "X-Custom-Auth",
+			headers: func(t *testing.T, h *harness, decoy string) map[string]string {
+				return map[string]string{"X-Custom-Auth": "Bearer " + decoy}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authH := tc.authH
+			h := newHarness(t, func(s *config.Service) {
+				s.AuthHeader = authH
+				s.AuthFormat = "Bearer {secret}"
+			}, nil)
+			decoy := h.addDecoy(decoyLabel)
+			before := h.b.usage.Today("openai", time.Now())
+
+			rec := h.do("GET", "/s/openai/v1/models", tc.headers(t, h, decoy))
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status %d body %s, want 401", rec.Code, rec.Body)
+			}
+			if h.hits.Load() != 0 {
+				t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+			}
+			if after := h.b.usage.Today("openai", time.Now()); after != before {
+				t.Errorf("usage counter moved from %d to %d, a decoy request must not charge the cap", before, after)
+			}
+
+			var got []audit.Entry
+			n, err := audit.Walk(h.audit, h.auditKey, func(e audit.Entry) error {
+				got = append(got, e)
+				return nil
+			})
+			if err != nil || n != 1 || len(got) != 1 {
+				t.Fatalf("walk: n=%d err=%v", n, err)
+			}
+			if got[0].Decision != "decoy" {
+				t.Errorf("decision = %q, want decoy", got[0].Decision)
+			}
+			if !strings.Contains(got[0].Reason, decoyLabel) {
+				t.Errorf("reason %q does not name the decoy label", got[0].Reason)
+			}
+		})
+	}
+}
+
+// TestDecoyInSecondHeaderValue proves the decoy scan checks every value of
+// a header, not only the first: a decoy sent as the second X-Api-Key value
+// next to a valid phantom in the first is still denied, audited as a decoy,
+// never forwarded and never charged.
+func TestDecoyInSecondHeaderValue(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	decoy := h.addDecoy("old-env-file")
+	before := h.b.usage.Today("openai", time.Now())
+
+	req := httptest.NewRequest("GET", "/s/openai/v1/models", nil)
+	req.Host = config.DefaultListen
+	req.Header.Add("X-Api-Key", h.phantom) // first value: a valid phantom token
+	req.Header.Add("X-Api-Key", decoy)     // second value: the decoy
+	rec := httptest.NewRecorder()
+	h.b.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d body %s, want 401", rec.Code, rec.Body)
+	}
+	if h.hits.Load() != 0 {
+		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+	}
+	if after := h.b.usage.Today("openai", time.Now()); after != before {
+		t.Errorf("usage counter moved from %d to %d, a decoy request must not charge the cap", before, after)
+	}
+
+	var got []audit.Entry
+	n, err := audit.Walk(h.audit, h.auditKey, func(e audit.Entry) error {
+		got = append(got, e)
+		return nil
+	})
+	if err != nil || n != 1 || len(got) != 1 {
+		t.Fatalf("walk: n=%d err=%v", n, err)
+	}
+	if got[0].Decision != "decoy" {
+		t.Errorf("decision = %q, want decoy", got[0].Decision)
+	}
+}
+
+// TestDecoyAuditEntry pins the D9 audit shape: exactly one entry per
+// decoy request, decision "decoy", the status sent to the client, and the
+// reason that names the label plus the normal deny reason. The chain must
+// verify over the entry.
+func TestDecoyAuditEntry(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	decoy := h.addDecoy("old-env-file")
+
+	rec := h.do("GET", "/s/openai/v1/models", map[string]string{"Authorization": "Bearer " + decoy})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d body %s, want 401", rec.Code, rec.Body)
+	}
+
+	var got []audit.Entry
+	n, err := audit.Walk(h.audit, h.auditKey, func(e audit.Entry) error {
+		got = append(got, e)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("audit chain must verify over a decoy entry: %v", err)
+	}
+	if n != 1 || len(got) != 1 {
+		t.Fatalf("entries = %d, want exactly 1", n)
+	}
+	e := got[0]
+	if e.Decision != "decoy" {
+		t.Errorf("decision = %q, want decoy", e.Decision)
+	}
+	if e.Status != rec.Code {
+		t.Errorf("status = %d, want the %d sent to the client", e.Status, rec.Code)
+	}
+	wantReason := `decoy token used (label "old-env-file"); unknown service or bad token`
+	if e.Reason != wantReason {
+		t.Errorf("reason = %q, want %q", e.Reason, wantReason)
+	}
+}
+
+// TestDecoyAlertEveryHit proves D4: every decoy request prints one
+// "keybroker ALERT:" line naming the label, and control bytes coming from
+// the request path never reach stderr raw (a path carrying %1B prints
+// escaped, never the 0x1B byte itself).
+func TestDecoyAlertEveryHit(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	decoy := h.addDecoy("old-env-file")
+	var stderr bytes.Buffer
+	h.b.stderr = &stderr
+
+	for i := 0; i < 3; i++ {
+		if rec := h.do("GET", "/s/openai/v1/models", map[string]string{"Authorization": "Bearer " + decoy}); rec.Code != 401 {
+			t.Fatalf("request %d: want 401, got %d", i, rec.Code)
+		}
+	}
+	// A path whose service segment decodes to a control byte (percent-1B on
+	// the wire). splitPath accepts it: the segment is non-empty and holds no
+	// dot segments, so the request dies as an unknown service. The alert
+	// still prints, and the service name inside must come out escaped.
+	raw := httptest.NewRequest("GET", "/s/oi%1B/v1/models", nil)
+	raw.Host = config.DefaultListen
+	raw.Header.Set("Authorization", "Bearer "+decoy)
+	h.b.ServeHTTP(httptest.NewRecorder(), raw)
+
+	out := stderr.String()
+	alerts := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "keybroker ALERT:") {
+			alerts++
+			if !strings.Contains(line, "old-env-file") {
+				t.Errorf("alert line %q does not contain the label", line)
+			}
+		}
+	}
+	if alerts != 4 {
+		t.Fatalf("%d alert lines in stderr, want 4:\n%s", alerts, out)
+	}
+	for i := 0; i < len(out); i++ {
+		if out[i] == 0x1B {
+			t.Fatalf("raw 0x1B byte in stderr at offset %d:\n%q", i, out)
+		}
+	}
+	if !strings.Contains(out, "oi\\x1b") {
+		t.Errorf("stderr missing the escaped service name oi\\x1b:\n%s", out)
+	}
+}
+
+// TestDecoyAlertWhenAuditFailed proves D5: the decoy scan runs before the
+// audit-failure check. With a broken audit log the decoy request still
+// gets the normal 503, and the alert still prints.
+func TestDecoyAlertWhenAuditFailed(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	decoy := h.addDecoy("old-env-file")
+	h.b.audit = closingLog(t)
+	var stderr bytes.Buffer
+	h.b.stderr = &stderr
+
+	// A failed append sets the sticky error only after it happens, so trip
+	// it with one normal request first; that request gets the 503 and
+	// prints the one-time audit-failure line.
+	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != 503 {
+		t.Fatalf("trip request: want 503, got %d", rec.Code)
+	}
+	stderr.Reset()
+
+	rec := h.do("GET", "/s/openai/v1/models", map[string]string{"Authorization": "Bearer " + decoy})
+	wantAuditRefusal(t, rec)
+	if h.hits.Load() != 0 {
+		t.Fatalf("upstream hits = %d, want 0", h.hits.Load())
+	}
+	if !strings.Contains(stderr.String(), "keybroker ALERT:") || !strings.Contains(stderr.String(), "old-env-file") {
+		t.Fatalf("stderr = %q, want the decoy alert naming the label", stderr.String())
+	}
+}
+
+// request sends one request through the broker with an explicit Host, the
+// variant h.do does not allow.
+func (h *harness) request(method, target, host string, hdr map[string]string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	req := httptest.NewRequest(method, target, nil)
+	if host != "" {
+		req.Host = host
+	} else {
+		req.Host = config.DefaultListen
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.b.ServeHTTP(rec, req)
+	return rec
 }

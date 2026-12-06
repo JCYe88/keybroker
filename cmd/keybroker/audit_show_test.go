@@ -116,6 +116,36 @@ func TestAuditRowUpstreamAndAllowRows(t *testing.T) {
 	}
 }
 
+// TestShowAuditDecoyRow is the display check for KB-007: a decoy audit
+// entry survives the Walk path and prints with its status under the BROKER
+// column and "-" under UPSTREAM, because a decoy request is keybroker's
+// own verdict and the upstream was never contacted.
+func TestShowAuditDecoyRow(t *testing.T) {
+	path := newShowTestLog(t, []audit.Entry{
+		{Service: "openai", Method: "GET", Path: "/v1/models", Decision: "decoy", Status: 401,
+			Reason: `decoy token used (label "old-env-file"); unknown service or bad token`},
+	})
+	verified := firstVerifiedEntry(t, path)
+	cells := strings.Split(auditRow(verified, time.UTC), "\t")
+	if cells[5] != "decoy" {
+		t.Errorf("DECISION cell = %q, want decoy", cells[5])
+	}
+	if cells[6] != "401" || cells[7] != "-" {
+		t.Errorf("BROKER/UPSTREAM cells = %q/%q, want 401/-", cells[6], cells[7])
+	}
+
+	var buf bytes.Buffer
+	if err := showAuditLog(&buf, path, showTestKey(), time.UTC); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{"decoy", "401", "old-env-file"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestEscapeAuditFieldDoublesBackslashes(t *testing.T) {
 	// A path carrying the literal text \x1b must print as \\x1b, so every
 	// backslash in the output starts an escape and the literal text can
