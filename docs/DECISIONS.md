@@ -53,3 +53,13 @@ Format: ID, date, decision, why, revisit when.
 **Decision:** Work follows docs/ROADMAP.md in order. No v0.2 work starts until v0.1 ships.
 **Why:** Real users should shape the later roadmap, and a solo developer stalls when building everything at once.
 **Revisit when:** v0.1 has shipped and user feedback is in.
+
+## D-011: Joining a team never grants keys (2026-12-05)
+**Decision:** When team features arrive (v0.4 server mode, v1.0 control plane), membership and invitations grant access to settings, policies and alerts only. They never grant access to keys. Invitations expire, need an admin's approval, are bound to the invited identity, and are written to the audit log. Adding a member to a key-sharing group requires an existing member's device to re-encrypt the secret to the new member's public key.
+**Why:** In the Pipedream incident (Dec 2026), a bug in the Workspace Invitation system let an attacker join customer workspaces, take static API keys and make calls on behalf of end users. Zero custody already means the control plane has no keys to hand out; this rule keeps team features from reopening that path.
+**Revisit when:** never without a written threat-model change approved by Joey.
+
+## D-012: Security never depends on secret code (2026-12-05)
+**Decision:** keybroker's protections must hold when an attacker has read the full source code. No hidden endpoints, obscured checks or security-by-obscurity.
+**Why:** The project will be open source. In the Pipedream incident, a stolen copy of source code helped the attacker find the next bug.
+**Revisit when:** never.
