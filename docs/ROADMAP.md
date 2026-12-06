@@ -80,10 +80,9 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 
 ### KB-013: Release and launch (status: in progress)
 - [x] License chosen (Joey's decision). Apache-2.0.
-- [ ] Release builds for macOS and Linux with checksums.
+- [x] Release builds for macOS and Linux with checksums and GitHub attestations; Homebrew tap (updated by hand).
 - [ ] README quick start that works in two minutes; demo recording of a blocked prompt-injection attempt.
 - [ ] Repo made public only after KB-001 to KB-006 are done.
-- [ ] Deferred to the last step of v0.1: Homebrew tap, release signing (Joey's decision).
 
 ### KB-014: migrate-env skips keys defined more than once (status: done)
 A key variable defined more than once in the .env file is skipped instead of migrating one value and leaving the other.

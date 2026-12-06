@@ -42,7 +42,16 @@ sha256sum -c --ignore-missing SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
 ```
 
-Both must print `OK` for your archive before you extract it:
+Both must print `OK` for your archive before you extract it.
+
+To check that the archive was really built by this project's release
+workflow (not just that it matches the release page), verify its attestation:
+
+```bash
+gh attestation verify keybroker_<tag>_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/').tar.gz --repo JCYe88/keybroker
+```
+
+Then extract and install:
 
 ```bash
 tar -xzf keybroker_<tag>_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/').tar.gz
@@ -50,11 +59,20 @@ sudo mv keybroker /usr/local/bin/
 keybroker version
 ```
 
-Release binaries are **not signed**. A checksum only proves your download
-matches the file on the release page; it cannot tell you the release page
-itself was not tampered with. Release signing is not decided yet. No
-Windows binaries are provided in v0.1; the Linux build may work under WSL,
-but this is untested.
+### Homebrew
+
+```bash
+brew install JCYe88/keybroker/keybroker
+```
+
+Available once the tap repository is published (the formula is updated by
+hand with each release).
+
+Release archives carry GitHub build attestations that prove each one was
+built by this repository's release workflow, from the tagged commit, on
+GitHub's runners. Verify them with the `gh attestation verify` command above:
+the checksums alone do not prove that. There are no Windows binaries in
+v0.1; the Linux build may work under WSL, but this is untested.
 
 ### Build from source
 

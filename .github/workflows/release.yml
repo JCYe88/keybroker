@@ -9,7 +9,9 @@ name: release
 # Two jobs, because test code must not run with write rights:
 #   test    runs the checks with no job-level permissions, so it inherits
 #           the top-level read-only token;
-#   release needs test, holds contents: write, and only builds and publishes.
+#   release needs test, holds contents: write (publish), id-token: write and
+#           attestations: write (attest-build-provenance OIDC signing), and
+#           only builds, attests and publishes.
 on:
   push:
     tags:
@@ -57,6 +59,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      # The two write permissions below are consumed only by the
+      # attest-build-provenance step (OIDC token in, signed attestation out).
+      id-token: write
+      attestations: write
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -101,6 +107,18 @@ jobs:
           sha256sum keybroker_"$TAG"_*.tar.gz > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
+      # GitHub build provenance attestation for all four archives, signed
+      # with a short-lived Sigstore certificate minted through this job's
+      # id-token. Verifiable downstream with:
+      #   gh attestation verify <archive> --repo JCYe88/keybroker
+      # This defends against a compromised release page: an archive that did
+      # not come out of this workflow's release job fails verification.
+      # Pinned to the current major version of a first-party action
+      # (approved by Joey for KB-013c).
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/keybroker_*.tar.gz
       - name: create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,7 +127,7 @@ jobs:
           cd dist
           gh release create "$TAG" --draft --verify-tag \
             --title "$TAG" \
-            --notes "Pre-release artifacts. Verify with: sha256sum -c --ignore-missing SHA256SUMS (macOS: shasum -a 256 -c --ignore-missing SHA256SUMS). Release binaries are not signed; the checksums only prove the download matches this release page." \
+            --notes "Pre-release artifacts. Verify with: sha256sum -c --ignore-missing SHA256SUMS (macOS: shasum -a 256 -c --ignore-missing SHA256SUMS). Checksums prove the download matches this release page; each archive also carries a GitHub build attestation, verifiable with: gh attestation verify <archive> --repo JCYe88/keybroker." \
             keybroker_"$TAG"_darwin_amd64.tar.gz \
             keybroker_"$TAG"_darwin_arm64.tar.gz \
             keybroker_"$TAG"_linux_amd64.tar.gz \
