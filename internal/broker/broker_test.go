@@ -301,16 +301,19 @@ func TestAuditLogRecordsAndDetectsTampering(t *testing.T) {
 	h := newHarness(t, nil, nil)
 	h.do("GET", "/s/openai/v1/models", h.bearer())
 	h.do("DELETE", "/s/openai/v1/files/x", h.bearer())
+	// KB-006 logs allowed requests before forwarding, so one good request
+	// writes an "allow" entry and the upstream result writes an "upstream"
+	// entry; the denied request adds a third entry.
 	n, err := audit.Verify(h.audit, h.auditKey)
-	if err != nil || n != 2 {
+	if err != nil || n != 3 {
 		t.Fatalf("verify: n=%d err=%v", n, err)
 	}
 	raw, _ := os.ReadFile(h.audit)
 	if strings.Contains(string(raw), realKey) || strings.Contains(string(raw), h.phantom) {
 		t.Fatal("audit log must never contain secrets or tokens")
 	}
-	// Change "deny" to "allow" on the second line: verification must fail.
-	tampered := strings.Replace(string(raw), `"decision":"deny"`, `"decision":"allow"`, 1)
+	// Change "allow" to "deny" on the first line: verification must fail.
+	tampered := strings.Replace(string(raw), `"decision":"allow"`, `"decision":"deny"`, 1)
 	if err := os.WriteFile(h.audit, []byte(tampered), 0o600); err != nil {
 		t.Fatal(err)
 	}
