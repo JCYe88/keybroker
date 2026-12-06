@@ -21,6 +21,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Fail closed on tag shape before anything else runs. The v* trigger
+      # also matches tags like "v1/../x" or "vfoo bar": a tag with "/"
+      # breaks the archive paths below, and odd characters end up in file
+      # names and the release title. Only plain versions may release.
+      - name: check tag format
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "tag $TAG is not vMAJOR.MINOR.PATCH[-suffix]; refusing to release"; exit 1
+          fi
       - uses: actions/checkout@v6
         with:
           persist-credentials: false

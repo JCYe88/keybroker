@@ -52,9 +52,9 @@ keybroker version
 
 Release binaries are **not signed**. A checksum only proves your download
 matches the file on the release page; it cannot tell you the release page
-itself was not tampered with. Signature verification arrives later in the
-v0.1 plan. No Windows binaries are provided in v0.1; run keybroker under WSL
-for now.
+itself was not tampered with. Release signing is not decided yet. No
+Windows binaries are provided in v0.1; the Linux build may work under WSL,
+but this is untested.
 
 ### Build from source
 

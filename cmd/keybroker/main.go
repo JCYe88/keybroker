@@ -57,7 +57,7 @@ Usage:
   keybroker reload                    Re-read config and vault without restarting
   keybroker service install|uninstall Start at login on macOS (writes a launchd plist)
   keybroker verify-audit [--show]     Check the audit log; --show prints the entries as a table
-  keybroker version                  Print the keybroker version (reads no config or vault)
+  keybroker version                   Print the keybroker version (reads no config or vault)
 
 Presets: openai, anthropic, github (read-only by default), openai-compatible (self-hosted; needs --upstream)
 Custom:  keybroker add myapi --upstream https://api.example.com --header Authorization \
