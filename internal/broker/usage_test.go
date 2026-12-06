@@ -1,0 +1,274 @@
+package broker
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// mustLA loads America/Los_Angeles or fails the test. Tests never depend on
+// time.Local and never read the real clock: every time comes from time.Date.
+func mustLA(t *testing.T) *time.Location {
+	t.Helper()
+	la, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return la
+}
+
+func laTime(t *testing.T, year int, month time.Month, day, hour, min, sec int) time.Time {
+	t.Helper()
+	return time.Date(year, month, day, hour, min, sec, 0, mustLA(t))
+}
+
+// newUsage writes a fresh usage file in a temp dir with the given zone.
+func newUsage(t *testing.T, loc *time.Location) *Usage {
+	t.Helper()
+	u, err := LoadUsage(filepath.Join(t.TempDir(), "usage.json"), loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// TestCapHoldsAcrossUTCDateChange is the attack test: under the old
+// now.UTC() day key, 00:00 UTC (16:00 PST) cleared the counts and an agent
+// could burn double its daily cap by requesting after 4pm Pacific. The cap
+// must hold across 00:00 UTC.
+func TestCapHoldsAcrossUTCDateChange(t *testing.T) {
+	la := mustLA(t)
+	u := newUsage(t, la)
+	// Two takes at 15:30 PST on 2026-12-06.
+	for i := 0; i < 2; i++ {
+		ok, err := u.Take("openai", 2, laTime(t, 2026, time.December, 6, 15, 30, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			t.Fatalf("take %d: want allowed", i+1)
+		}
+	}
+	// 16:30 PST is 00:30 UTC on 2026-12-07: still the same local day.
+	ok, err := u.Take("openai", 2, laTime(t, 2026, time.December, 6, 16, 30, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("cap cleared at 00:00 UTC; want denied (same local day)")
+	}
+}
+
+// TestCapResetsAtLocalMidnight proves the count resets exactly at 00:00 local.
+func TestCapResetsAtLocalMidnight(t *testing.T) {
+	la := mustLA(t)
+	u := newUsage(t, la)
+	if ok, err := u.Take("openai", 1, laTime(t, 2026, time.December, 6, 23, 59, 59)); err != nil || !ok {
+		t.Fatalf("take before midnight: ok=%v err=%v", ok, err)
+	}
+	if ok, err := u.Take("openai", 1, laTime(t, 2026, time.December, 6, 23, 59, 59)); err != nil || ok {
+		t.Fatalf("second take same local day: want denied, got ok=%v err=%v", ok, err)
+	}
+	ok, err := u.Take("openai", 1, laTime(t, 2026, time.December, 7, 0, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("take after local midnight: want allowed, got denied")
+	}
+}
+
+// TestTodayAgreesWithTake checks Today uses the same day key as Take on both
+// sides of 00:00 UTC and of local midnight.
+func TestTodayAgreesWithTake(t *testing.T) {
+	la := mustLA(t)
+	u := newUsage(t, la)
+	if ok, err := u.Take("openai", 0, laTime(t, 2026, time.December, 6, 23, 30, 0)); err != nil || !ok {
+		t.Fatalf("take: ok=%v err=%v", ok, err)
+	}
+	// 23:30 PST is 07:30 UTC on 2026-12-07: past UTC midnight, same local day.
+	if got := u.Today("openai", time.Date(2026, 12, 7, 7, 30, 0, 0, time.UTC)); got != 1 {
+		t.Errorf("Today after 00:00 UTC = %d, want 1", got)
+	}
+	// 23:59 PST on 2026-12-06: still the same local day.
+	if got := u.Today("openai", laTime(t, 2026, time.December, 6, 23, 59, 0)); got != 1 {
+		t.Errorf("Today before local midnight = %d, want 1", got)
+	}
+	// 00:00 PST on 2026-12-07: new local day.
+	if got := u.Today("openai", laTime(t, 2026, time.December, 7, 0, 0, 0)); got != 0 {
+		t.Errorf("Today after local midnight = %d, want 0", got)
+	}
+	// A take on the new day counts from zero.
+	if ok, err := u.Take("openai", 0, laTime(t, 2026, time.December, 7, 0, 1, 0)); err != nil || !ok {
+		t.Fatalf("take on new day: ok=%v err=%v", ok, err)
+	}
+	if got := u.Today("openai", laTime(t, 2026, time.December, 7, 0, 2, 0)); got != 1 {
+		t.Errorf("Today on new day = %d, want 1", got)
+	}
+}
+
+// TestOldUsageFileSameLocalDay proves a usage.json written by an older build
+// (same fields) loads and its counts still apply on the same local day.
+func TestOldUsageFileSameLocalDay(t *testing.T) {
+	la := mustLA(t)
+	path := filepath.Join(t.TempDir(), "usage.json")
+	old := `{"day":"2026-12-06","counts":{"openai":2}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u, err := LoadUsage(path, la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := u.Take("openai", 2, laTime(t, 2026, time.December, 6, 10, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("counts from the old file did not apply; want denied at cap 2")
+	}
+}
+
+// TestOldUsageFileAheadInUTCResetsOnceEarlyDocumentsD4 accepts the known
+// limit: when the stored day key is ahead of the current local day (which
+// happened if the file was written under the old UTC day key, or after
+// editing timezone), the counts reset once, early. This is decided behavior,
+// not a bug.
+func TestOldUsageFileAheadInUTCResetsOnceEarlyDocumentsD4(t *testing.T) {
+	la := mustLA(t)
+	path := filepath.Join(t.TempDir(), "usage.json")
+	// Written at 16:30 UTC on 2026-12-06 = 08:30 PST, so the old code stored
+	// day 2026-12-07 while the local day is still 2026-12-06.
+	ahead := `{"day":"2026-12-07","counts":{"openai":2}}`
+	if err := os.WriteFile(path, []byte(ahead), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u, err := LoadUsage(path, la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := u.Take("openai", 2, laTime(t, 2026, time.December, 6, 18, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("accepted one-time early reset did not happen: want allowed")
+	}
+	if got := u.Today("openai", laTime(t, 2026, time.December, 6, 18, 0, 0)); got != 1 {
+		t.Errorf("count after early reset = %d, want 1", got)
+	}
+}
+
+// TestDaylightSavingDaysResetOnce proves 23-hour and 25-hour days reset
+// exactly once, at 00:00 local the next day, not at 23:00 or 01:00.
+func TestDaylightSavingDaysResetOnce(t *testing.T) {
+	la := mustLA(t)
+	// 2026-03-08 is a 23-hour day (PST -> PDT at 02:00 local).
+	t.Run("spring forward 23h day", func(t *testing.T) {
+		u := newUsage(t, la)
+		before := laTime(t, 2026, time.March, 7, 23, 30, 0) // PST
+		if ok, err := u.Take("openai", 2, before); err != nil || !ok {
+			t.Fatalf("take: ok=%v err=%v", ok, err)
+		}
+		day := u.ResetsAt(before)
+		want := laTime(t, 2026, time.March, 8, 0, 0, 0)
+		if !day.Equal(want) {
+			t.Fatalf("ResetsAt = %v, want %v", day, want)
+		}
+		// Takes on the 23-hour day fill the cap.
+		if ok, err := u.Take("openai", 2, laTime(t, 2026, time.March, 8, 0, 30, 0)); err != nil || !ok {
+			t.Fatalf("take after midnight: ok=%v err=%v", ok, err)
+		}
+		if ok, err := u.Take("openai", 2, laTime(t, 2026, time.March, 8, 6, 30, 0)); err != nil || !ok {
+			t.Fatalf("second take: ok=%v err=%v", ok, err)
+		}
+		// Later the same day the day is full: no second reset snuck in at
+		// 23:00 or 01:00 (a double reset would allow this take).
+		if ok, err := u.Take("openai", 2, laTime(t, 2026, time.March, 8, 12, 0, 0)); err != nil || ok {
+			t.Fatalf("mid-day take: want denied, got ok=%v err=%v", ok, err)
+		}
+		// 2026-03-09 00:00: the next reset, exactly once more.
+		if ok, err := u.Take("openai", 2, laTime(t, 2026, time.March, 9, 0, 30, 0)); err != nil || !ok {
+			t.Fatalf("next local day: want allowed, got ok=%v err=%v", ok, err)
+		}
+		if got := u.Today("openai", laTime(t, 2026, time.March, 9, 1, 0, 0)); got != 1 {
+			t.Errorf("Today on 03-09 = %d, want 1", got)
+		}
+	})
+	// 2026-11-01 is a 25-hour day (PDT -> PST at 02:00 local).
+	t.Run("fall back 25h day", func(t *testing.T) {
+		u := newUsage(t, la)
+		before := laTime(t, 2026, time.October, 31, 23, 30, 0) // PDT
+		if ok, err := u.Take("openai", 1, before); err != nil || !ok {
+			t.Fatalf("take: ok=%v err=%v", ok, err)
+		}
+		day := u.ResetsAt(before)
+		want := laTime(t, 2026, time.November, 1, 0, 0, 0)
+		if !day.Equal(want) {
+			t.Fatalf("ResetsAt = %v, want %v", day, want)
+		}
+		// First take on the 25-hour day: allowed, count is 1.
+		if ok, err := u.Take("openai", 1, laTime(t, 2026, time.November, 1, 12, 0, 0)); err != nil || !ok {
+			t.Fatalf("mid-day take: ok=%v err=%v", ok, err)
+		}
+		// Later the same (long) day the day is full: the repeated hour did
+		// not trigger a second reset.
+		if ok, err := u.Take("openai", 1, laTime(t, 2026, time.November, 1, 23, 0, 0)); err != nil || ok {
+			t.Fatalf("late take: want denied, got ok=%v err=%v", ok, err)
+		}
+		if ok, err := u.Take("openai", 1, laTime(t, 2026, time.November, 2, 0, 0, 0)); err != nil || !ok {
+			t.Fatalf("next local day: want allowed, got ok=%v err=%v", ok, err)
+		}
+		if got := u.Today("openai", laTime(t, 2026, time.November, 2, 1, 0, 0)); got != 1 {
+			t.Errorf("Today on 11-02 = %d, want 1", got)
+		}
+	})
+}
+
+// TestResetsAt checks the reset instant on ordinary, 23-hour and 25-hour
+// days, and that the result is always after now.
+func TestResetsAt(t *testing.T) {
+	la := mustLA(t)
+	cases := []struct {
+		name string
+		now  time.Time
+		want time.Time
+	}{
+		{
+			name: "ordinary PST evening",
+			now:  laTime(t, 2026, time.December, 6, 18, 0, 0),
+			want: laTime(t, 2026, time.December, 7, 0, 0, 0),
+		},
+		{
+			name: "23-hour day",
+			now:  laTime(t, 2026, time.March, 8, 3, 30, 0), // already PDT
+			want: laTime(t, 2026, time.March, 9, 0, 0, 0),
+		},
+		{
+			name: "25-hour day",
+			now:  laTime(t, 2026, time.November, 1, 12, 0, 0), // already PST
+			want: laTime(t, 2026, time.November, 2, 0, 0, 0),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newUsage(t, la)
+			got := u.ResetsAt(tc.now)
+			if !got.Equal(tc.want) {
+				t.Errorf("ResetsAt = %v, want %v", got, tc.want)
+			}
+			if !got.After(tc.now) {
+				t.Errorf("ResetsAt = %v is not after now %v", got, tc.now)
+			}
+		})
+	}
+}
+
+// TestLoadUsageNilZoneFails proves a missing zone is refused instead of
+// panicking or silently defaulting, so the reset time is never an accident.
+func TestLoadUsageNilZoneFails(t *testing.T) {
+	if _, err := LoadUsage(filepath.Join(t.TempDir(), "usage.json"), nil); err == nil {
+		t.Fatal("expected an error for a nil zone")
+	}
+}
