@@ -86,9 +86,11 @@ func (u *Usage) Today(service string, now time.Time) int {
 }
 
 // ResetsAt returns the next 00:00 in the Usage's zone: the moment the daily
-// caps reset. The result is always after now. When a daylight saving
-// transition skips local midnight, time.Date normalizes to the first valid
-// instant of the new day rather than a time on the previous day.
+// caps reset. Cap enforcement does not use this function: Take and Today
+// compare the "2006-01-02" day-key string, so ResetsAt only feeds the
+// `list` countdown. When a daylight saving transition skips local midnight,
+// per the time.Date docs the result is "a time that is correct in one of the
+// two zones involved in the transition, but it does not guarantee which".
 func (u *Usage) ResetsAt(now time.Time) time.Time {
 	local := now.In(u.loc)
 	y, m, d := local.Date()

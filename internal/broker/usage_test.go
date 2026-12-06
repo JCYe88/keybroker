@@ -138,8 +138,9 @@ func TestOldUsageFileSameLocalDay(t *testing.T) {
 func TestOldUsageFileAheadInUTCResetsOnceEarlyDocumentsD4(t *testing.T) {
 	la := mustLA(t)
 	path := filepath.Join(t.TempDir(), "usage.json")
-	// Written at 16:30 UTC on 2026-12-06 = 08:30 PST, so the old code stored
-	// day 2026-12-07 while the local day is still 2026-12-06.
+	// The old code keyed the day by UTC. A take at 17:00 PST on 2026-12-06 is
+	// 01:00 UTC on 2026-12-07, so it stored day 2026-12-07 while the local
+	// day is still 2026-12-06.
 	ahead := `{"day":"2026-12-07","counts":{"openai":2}}`
 	if err := os.WriteFile(path, []byte(ahead), 0o600); err != nil {
 		t.Fatal(err)
@@ -188,9 +189,13 @@ func TestDaylightSavingDaysResetOnce(t *testing.T) {
 		if ok, err := u.Take("openai", 2, laTime(t, 2026, time.March, 8, 12, 0, 0)); err != nil || ok {
 			t.Fatalf("mid-day take: want denied, got ok=%v err=%v", ok, err)
 		}
-		// 2026-03-09 00:00: the next reset, exactly once more.
-		if ok, err := u.Take("openai", 2, laTime(t, 2026, time.March, 9, 0, 30, 0)); err != nil || !ok {
-			t.Fatalf("next local day: want allowed, got ok=%v err=%v", ok, err)
+		// The last second of the 23-hour day: still denied, no early reset.
+		if ok, err := u.Take("openai", 2, laTime(t, 2026, time.March, 8, 23, 59, 59)); err != nil || ok {
+			t.Fatalf("end-of-day take: want denied, got ok=%v err=%v", ok, err)
+		}
+		// Exactly 00:00:00 on the next local day: allowed, and only now.
+		if ok, err := u.Take("openai", 2, laTime(t, 2026, time.March, 9, 0, 0, 0)); err != nil || !ok {
+			t.Fatalf("next local midnight: want allowed, got ok=%v err=%v", ok, err)
 		}
 		if got := u.Today("openai", laTime(t, 2026, time.March, 9, 1, 0, 0)); got != 1 {
 			t.Errorf("Today on 03-09 = %d, want 1", got)
@@ -217,6 +222,11 @@ func TestDaylightSavingDaysResetOnce(t *testing.T) {
 		if ok, err := u.Take("openai", 1, laTime(t, 2026, time.November, 1, 23, 0, 0)); err != nil || ok {
 			t.Fatalf("late take: want denied, got ok=%v err=%v", ok, err)
 		}
+		// The last second of the 25-hour day: still denied, no early reset.
+		if ok, err := u.Take("openai", 1, laTime(t, 2026, time.November, 1, 23, 59, 59)); err != nil || ok {
+			t.Fatalf("end-of-day take: want denied, got ok=%v err=%v", ok, err)
+		}
+		// Exactly 00:00:00 on the next local day: allowed, and only now.
 		if ok, err := u.Take("openai", 1, laTime(t, 2026, time.November, 2, 0, 0, 0)); err != nil || !ok {
 			t.Fatalf("next local day: want allowed, got ok=%v err=%v", ok, err)
 		}
