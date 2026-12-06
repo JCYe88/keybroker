@@ -31,7 +31,7 @@ func showAuditLog(w io.Writer, path string, key []byte, loc *time.Location) erro
 		return fmt.Errorf("read audit log: %w", err)
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "SEQ\tTIME\tSERVICE\tAGENT\tMETHOD\tPATH\tDECISION\tBROKER\tUPSTREAM\tREASON")
+	fmt.Fprintln(tw, "SEQ\tTIME\tSERVICE\tAGENT\tMETHOD\tPATH\tDECISION\tBROKER\tUPSTREAM\tREASON\tCOST")
 	n, err := audit.Walk(path, key, func(e audit.Entry) error {
 		fmt.Fprintln(tw, auditRow(e, loc))
 		return nil
@@ -54,7 +54,9 @@ func showAuditLog(w io.Writer, path string, key []byte, loc *time.Location) erro
 // "decoy" once KB-007 lands) is keybroker's own verdict, answered without
 // contacting the upstream, so the status prints under BROKER and UPSTREAM is
 // "-". A status of 0 means no status was recorded and prints "-" in
-// whichever column applies.
+// whichever column applies. The COST column shows the request's price in
+// dollars with 6 decimals when the entry carries cost_micro_usd (KB-010),
+// and "-" when it does not.
 func auditRow(e audit.Entry, loc *time.Location) string {
 	agent := escapeAuditField(e.Agent)
 	if agent == "" {
@@ -71,6 +73,7 @@ func auditRow(e audit.Entry, loc *time.Location) string {
 		"-",
 		"-",
 		"-",
+		formatCostMicro(e.CostMicroUSD),
 	}
 	if e.Decision == "allow" || e.Decision == "upstream" {
 		cells[8] = statusCell(e.Status)
@@ -81,6 +84,16 @@ func auditRow(e audit.Entry, loc *time.Location) string {
 		cells[9] = escapeAuditField(e.Reason)
 	}
 	return strings.Join(cells, "\t")
+}
+
+// formatCostMicro renders micro-dollars as dollars with 6 decimals
+// ("$0.002500"). The cost is a non-negative integer count, so the
+// rendering is integer arithmetic: no float ever touches money.
+func formatCostMicro(micro int64) string {
+	if micro == 0 {
+		return "-" // no cost recorded: an old entry, or a request that was never priced
+	}
+	return fmt.Sprintf("$%d.%06d", micro/1_000_000, micro%1_000_000)
 }
 
 func statusCell(status int) string {

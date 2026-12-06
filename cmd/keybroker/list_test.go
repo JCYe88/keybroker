@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,5 +99,95 @@ func TestLoadRejectsBadTimezone(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "Mars/Olympus") || !strings.Contains(err.Error(), "timezone") {
 		t.Errorf("error does not name the value and the field: %q", err)
+	}
+}
+
+// TestSpendLine proves the KB-010 `list` line: a service with a spend cap
+// prints "spent $X.XX of $Y.YY today" from the usage file's micro-dollar
+// totals, an agent with a spend cap prints the same on its token line, and
+// a service without a cap prints no spend line at all.
+func TestSpendLine(t *testing.T) {
+	if got := spendLine("", 123_456); got != "" {
+		t.Errorf("no cap: spendLine = %q, want empty", got)
+	}
+	if got, want := spendLine("5.00", 2_573), "spent $0.00 of $5.00 today"; got != want {
+		t.Errorf("spendLine = %q, want %q", got, want)
+	}
+	if got, want := spendLine("12.50", 12_345_678), "spent $12.35 of $12.50 today"; got != want {
+		t.Errorf("spendLine = %q, want %q", got, want)
+	}
+}
+
+// TestListServicesShowsSpend runs listServices over a config with a
+// spend-capped service and one without, with a usage file holding today's
+// spend, and pins what prints.
+func TestListServicesShowsSpend(t *testing.T) {
+	dir := t.TempDir()
+	c := config.New()
+	capped := &config.Service{
+		Name:             "openai",
+		Upstream:         "https://api.openai.com",
+		AuthHeader:       "Authorization",
+		AuthFormat:       "Bearer {secret}",
+		PhantomSHA256:    strings.Repeat("a", 64),
+		Allow:            []config.Rule{{Methods: []string{"GET"}, PathPrefix: "/v1/"}},
+		DailyRequestCap:  100,
+		CostFormat:       config.CostFormatOpenAI,
+		DailySpendCapUSD: "5.00",
+		Prices:           map[string]config.Price{"*": {InputPerMTok: "2.50", OutputPerMTok: "10.00"}},
+		Agents: []config.AgentToken{{
+			Name:             "pi",
+			PhantomSHA256:    strings.Repeat("b", 64),
+			DailyRequestCap:  50,
+			DailySpendCapUSD: "1.00",
+			Created:          "2026-01-02T03:04:05Z",
+		}},
+	}
+	plain := &config.Service{
+		Name:          "github",
+		Upstream:      "https://api.github.com",
+		AuthHeader:    "Authorization",
+		AuthFormat:    "Bearer {secret}",
+		PhantomSHA256: strings.Repeat("c", 64),
+		Allow:         []config.Rule{{Methods: []string{"GET"}, PathPrefix: "/"}},
+	}
+	c.Services["openai"] = capped
+	c.Services["github"] = plain
+	if err := c.Save(filepath.Join(dir, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	// Write today's spend into the usage file: $2.573 for the service,
+	// $1.00 for the agent pi.
+	u := struct {
+		Day    string           `json:"day"`
+		Counts map[string]int   `json:"counts"`
+		Spend  map[string]int64 `json:"spend"`
+	}{Day: time.Now().Format("2006-01-02"), Counts: map[string]int{"openai": 3, "openai/pi": 1},
+		Spend: map[string]int64{"openai": 2_573_000, "openai/pi": 1_000_000}}
+	raw, err := json.Marshal(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "usage.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	p := paths{dir: dir, config: filepath.Join(dir, "config.json"), usage: filepath.Join(dir, "usage.json")}
+	if err := listServices(&buf, p); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{"spent $2.57 of $5.00 today", "spent $1.00 of $1.00 today"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("list output missing %q:\n%s", want, out)
+		}
+	}
+	// The uncapped service prints no spend line: take the block from
+	// "github" up to the next service name.
+	start := strings.Index(out, "github\n")
+	end := strings.Index(out[start:], "openai\n")
+	githubBlock := out[start : start+end]
+	if strings.Contains(githubBlock, "spent $") {
+		t.Errorf("uncapped service printed a spend line:\n%s", githubBlock)
 	}
 }

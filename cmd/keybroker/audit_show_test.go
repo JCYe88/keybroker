@@ -318,7 +318,7 @@ func TestShowAuditOKLine(t *testing.T) {
 	out := buf.String()
 	firstLine, _, _ := strings.Cut(out, "\n")
 	if want := "SEQ  TIME" + strings.Repeat(" ", 21) + "SERVICE  AGENT  METHOD  PATH" +
-		strings.Repeat(" ", 18) + "DECISION  BROKER  UPSTREAM  REASON"; firstLine != want {
+		strings.Repeat(" ", 18) + "DECISION  BROKER  UPSTREAM  REASON  COST"; firstLine != want {
 		t.Errorf("header = %q, want %q", firstLine, want)
 	}
 	if !strings.Contains(out, "Audit log OK: 2 entries, chain intact.\n") {
@@ -342,5 +342,40 @@ func TestParseVerifyAuditFlags(t *testing.T) {
 	_, err = parseVerifyAuditFlags([]string{"--json"})
 	if err == nil || !strings.Contains(err.Error(), "flag provided but not defined") || !strings.Contains(err.Error(), "keybroker verify-audit [--show]") {
 		t.Errorf("unknown flag error = %v, want it to name the problem and show the usage", err)
+	}
+}
+
+// TestAuditRowCostColumn pins the KB-010 COST column: an entry carrying
+// cost_micro_usd prints dollars with 6 decimals; every other entry prints
+// "-". The cost is integer arithmetic, never a float.
+func TestAuditRowCostColumn(t *testing.T) {
+	loc := time.UTC
+	withCost := audit.Entry{Seq: 1, Time: "2026-01-02T03:04:05Z", Service: "openai", Method: "POST",
+		Path: "/v1/chat/completions", Decision: "upstream", Status: 200, CostMicroUSD: 2573}
+	wholeDollar := audit.Entry{Seq: 2, Time: "2026-01-02T03:04:06Z", Service: "openai", Method: "POST",
+		Path: "/v1/chat/completions", Decision: "upstream", Status: 200, CostMicroUSD: 5_000_000}
+	noCost := audit.Entry{Seq: 3, Time: "2026-01-02T03:04:07Z", Service: "openai", Method: "GET",
+		Path: "/v1/models", Decision: "upstream", Status: 200}
+
+	cells := func(e audit.Entry) []string { return strings.Split(auditRow(e, loc), "\t") }
+	if got := cells(withCost)[10]; got != "$0.002573" {
+		t.Errorf("COST cell = %q, want $0.002573", got)
+	}
+	if got := cells(wholeDollar)[10]; got != "$5.000000" {
+		t.Errorf("COST cell = %q, want $5.000000", got)
+	}
+	if got := cells(noCost)[10]; got != "-" {
+		t.Errorf("COST cell = %q, want -", got)
+	}
+
+	// Through the table: the header carries COST and the row prints the value.
+	path := newShowTestLog(t, []audit.Entry{withCost})
+	var buf bytes.Buffer
+	if err := showAuditLog(&buf, path, showTestKey(), time.UTC); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "COST") || !strings.Contains(out, "$0.002573") {
+		t.Errorf("output missing the COST column or value:\n%s", out)
 	}
 }

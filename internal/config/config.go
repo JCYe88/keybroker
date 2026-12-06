@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,30 @@ import (
 type Rule struct {
 	Methods    []string `json:"methods"`
 	PathPrefix string   `json:"path_prefix"`
+}
+
+// Cost formats the broker knows how to price. A service sets CostFormat
+// only when it has a spend cap or a price table; presets set it for the
+// providers whose response shape they know.
+const (
+	// CostFormatOpenAI is the response shape of OpenAI and OpenAI-compatible
+	// APIs: usage.prompt_tokens and usage.completion_tokens.
+	CostFormatOpenAI = "openai"
+	// CostFormatAnthropic is the Anthropic Messages response shape:
+	// usage.input_tokens, cache token fields and usage.output_tokens.
+	CostFormatAnthropic = "anthropic"
+)
+
+// Price is the per-model cost of one service, in USD per million tokens,
+// written as decimal strings (for example "2.50"). keybroker ships no
+// prices (decision in KB-010): the user maintains this table by hand in
+// config.json, so a stale price never ships with a keybroker release.
+// "0" is valid: local models cost nothing.
+type Price struct {
+	// InputPerMTok is the decimal dollars charged per million input tokens.
+	InputPerMTok string `json:"input_per_mtok"`
+	// OutputPerMTok is the decimal dollars charged per million output tokens.
+	OutputPerMTok string `json:"output_per_mtok"`
 }
 
 // AgentToken is one named phantom token for a single agent of a service.
@@ -44,6 +69,12 @@ type AgentToken struct {
 	// of the service cap (0 = no agent cap). A request needs a free slot
 	// under both caps; the service cap counts every token of the service.
 	DailyRequestCap int `json:"daily_request_cap"`
+	// DailySpendCapUSD is this agent's daily spend cap in decimal dollars
+	// (KB-010, for example "5.00"). Empty means no spend cap. The service
+	// must have a cost_format and at least one price entry whenever the
+	// service or any of its agents carries a spend cap; Validate enforces
+	// that so a cap can never be silently unpriceable.
+	DailySpendCapUSD string `json:"daily_spend_cap_usd,omitempty"`
 	// Created is the RFC 3339 UTC timestamp of when the token was made.
 	Created string `json:"created"`
 	// Revoked is the RFC 3339 UTC timestamp of when the token was revoked,
@@ -70,6 +101,21 @@ type Service struct {
 	// Agents are the extra named tokens of this service. Empty for
 	// services without them, which omits the key entirely.
 	Agents []AgentToken `json:"agents,omitempty"`
+	// CostFormat selects how the broker reads token usage from this
+	// service's responses: "openai" or "anthropic". Presets set it for the
+	// two known providers; custom services (a LiteLLM server, for example)
+	// set it by hand when they want a spend cap. Empty means the broker
+	// never prices this service.
+	CostFormat string `json:"cost_format,omitempty"`
+	// DailySpendCapUSD is the service's daily spend cap in decimal dollars
+	// (KB-010, for example "5.00"). Empty means no spend cap and the
+	// service behaves exactly as it did before KB-010. A cap of "0" fails
+	// validation: leave the field empty for no cap.
+	DailySpendCapUSD string `json:"daily_spend_cap_usd,omitempty"`
+	// Prices maps a model name (exactly as the request body's "model"
+	// field carries it) to its price. The key "*" is the fallback for any
+	// model not listed, for example one local model priced at "0".
+	Prices map[string]Price `json:"prices,omitempty"`
 	// VerifyPath is the endpoint `add` checks a pasted key against, e.g.
 	// "/v1/models". It is runtime-only and must never reach config.json.
 	VerifyPath string `json:"-"`
@@ -115,7 +161,18 @@ var (
 	nameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	headerRE = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	methods  = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true}
+	// moneyRE admits only plain decimal dollars: up to 7 integer digits,
+	// an optional fraction of 1 to 6 digits. No sign, exponent, spaces,
+	// "NaN" or leading "+": every value the cap and price parsers accept
+	// goes through this one pattern, so a typo can never become a cap the
+	// broker misreads.
+	moneyRE = regexp.MustCompile(`^[0-9]{1,7}(\.[0-9]{1,6})?$`)
+	// modelKeyRE matches a prices-map key: 1 to 128 printable ASCII bytes
+	// with no spaces ("*" included). Threat: a key with control bytes or
+	// spaces would print raw in validation errors and `list` output and
+	// could never match a model name an SDK sends, so it is refused here.
+	modelKeyRE = regexp.MustCompile(`^[\x21-\x7E]{1,128}$`)
+	methods    = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true}
 	// Headers that must never carry the injected secret.
 	forbiddenAuthHeaders = map[string]bool{"host": true, "cookie": true, "content-length": true, "transfer-encoding": true, "connection": true}
 )
@@ -129,6 +186,7 @@ func Presets() map[string]Service {
 			AuthFormat:      "Bearer {secret}",
 			Allow:           []Rule{{Methods: []string{"GET", "POST"}, PathPrefix: "/v1/"}},
 			DailyRequestCap: 1000,
+			CostFormat:      CostFormatOpenAI,
 			EnvVar:          "OPENAI_API_KEY",
 			BaseURLEnv:      "OPENAI_BASE_URL",
 			BaseURLSuffix:   "/v1",
@@ -140,6 +198,7 @@ func Presets() map[string]Service {
 			AuthFormat:      "{secret}",
 			Allow:           []Rule{{Methods: []string{"GET", "POST"}, PathPrefix: "/v1/"}},
 			DailyRequestCap: 1000,
+			CostFormat:      CostFormatAnthropic,
 			EnvVar:          "ANTHROPIC_API_KEY",
 			BaseURLEnv:      "ANTHROPIC_BASE_URL",
 			VerifyPath:      "/v1/models",
@@ -338,6 +397,124 @@ func checkTimezone(tz string) error {
 // cannot hold a secret, and the user needs to see which field value failed.
 func errBadTimezone(tz string) error {
 	return fmt.Errorf("timezone %q is not a known IANA time zone name such as \"America/Los_Angeles\"; fix it or remove the field to use this computer's time zone", tz)
+}
+
+// MicroUSDPerDollar is how many micro-dollars make one dollar. Money is
+// never a float64 in keybroker: every cap, price and charge is an int64
+// count of micro-dollars (1,000,000 per USD), so the caps compare exactly
+// and a decimal like "0.07" is not stored as a value that drifts.
+const MicroUSDPerDollar int64 = 1_000_000
+
+// ParseDecimalMicroUSD parses a decimal dollar amount such as "5.00" into
+// micro-dollars (1 USD = 1,000,000), for use in spend caps and prices.
+//
+// It accepts only the shape moneyRE matches: up to 7 integer digits and an
+// optional fraction of 1 to 6 digits, no sign, exponent, spaces, "NaN" or
+// empty string. "0" parses to 0 and is valid inside a Price (a local model
+// costs nothing), but a cap of "0" is refused by Validate: leave the field
+// empty for no cap.
+//
+// Threat: a float64 amount could drift (0.1+0.2) and a loose parser would
+// accept "1e3" or "-1", turning a typo into an unlimited or negative cap.
+// The int64 result cannot overflow: 7 integer digits at 6 decimal places
+// is at most 9,999,999,999,999 micro-dollars, far below int64's range.
+func ParseDecimalMicroUSD(s string) (int64, error) {
+	if !moneyRE.MatchString(s) {
+		return 0, fmt.Errorf("%q is not a valid dollar amount; use decimal dollars like \"5.00\" (no sign, no exponent, at most 6 decimal places)", s)
+	}
+	whole, frac, hasFrac := strings.Cut(s, ".")
+	dollars, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse dollar amount %q: %w", s, err)
+	}
+	micro := dollars * MicroUSDPerDollar
+	if hasFrac {
+		// Pad the fraction to 6 digits: frac holds 1 to 6 digits here.
+		for len(frac) < 6 {
+			frac += "0"
+		}
+		cents, err := strconv.ParseInt(frac, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse dollar amount %q: %w", s, err)
+		}
+		micro += cents
+	}
+	return micro, nil
+}
+
+// validateSpendFields checks the KB-010 spend-cap fields on one service
+// and returns a field-local error. Validate wraps it with the service name.
+//
+// The rules, and the failure each defends against:
+//   - A spend cap (service or any agent) requires cost_format and at least
+//     one price entry. Threat: a cap the broker cannot price is a cap that
+//     never trips, so the config is refused at load instead.
+//   - cost_format, when set, must be "openai" or "anthropic". Threat: an
+//     unknown format would read no usage at all, silently disabling the cap.
+//   - A cap amount must parse and be greater than "0". Threat: a cap of
+//     "0" would refuse every priced request with 429, which looks like a
+//     bug, not a policy; an unparseable amount is a typo the broker must
+//     not guess at.
+//   - Every prices-map key is 1 to 128 printable ASCII bytes with no
+//     spaces, and every Price entry has both amounts present and parseable.
+//     Threat: a control-byte or space key could never match a request's
+//     model name and would print raw in terminal output; an empty amount
+//     inside a Price is a typo, not a price.
+func (s *Service) validateSpendFields() error {
+	if s.CostFormat != "" && s.CostFormat != CostFormatOpenAI && s.CostFormat != CostFormatAnthropic {
+		return fmt.Errorf("cost_format %q is not supported; use %q or %q", s.CostFormat, CostFormatOpenAI, CostFormatAnthropic)
+	}
+	capSet := s.DailySpendCapUSD != ""
+	for _, a := range s.Agents {
+		if a.DailySpendCapUSD != "" {
+			capSet = true
+		}
+	}
+	if s.DailySpendCapUSD != "" {
+		micro, err := ParseDecimalMicroUSD(s.DailySpendCapUSD)
+		if err != nil {
+			return fmt.Errorf("daily_spend_cap_usd: %w", err)
+		}
+		if micro <= 0 {
+			return errors.New("daily_spend_cap_usd must be greater than \"0\"; leave the field empty for no spend cap")
+		}
+	}
+	for i, a := range s.Agents {
+		if a.DailySpendCapUSD == "" {
+			continue
+		}
+		micro, err := ParseDecimalMicroUSD(a.DailySpendCapUSD)
+		if err != nil {
+			return fmt.Errorf("agents[%d] (%s): daily_spend_cap_usd: %w", i, a.Name, err)
+		}
+		if micro <= 0 {
+			return fmt.Errorf("agents[%d] (%s): daily_spend_cap_usd must be greater than \"0\"; leave the field empty for no spend cap", i, a.Name)
+		}
+	}
+	if capSet && s.CostFormat == "" {
+		return fmt.Errorf("daily_spend_cap_usd is set but cost_format is not; add \"cost_format\": \"%s\" or \"%s\"", CostFormatOpenAI, CostFormatAnthropic)
+	}
+	if capSet && len(s.Prices) == 0 {
+		return errors.New("daily_spend_cap_usd is set but no prices are; add a \"prices\" entry per model (the key \"*\" prices every unlisted model)")
+	}
+	for key, p := range s.Prices {
+		if !modelKeyRE.MatchString(key) {
+			return fmt.Errorf("prices: model key %q must be 1 to 128 printable ASCII bytes with no spaces (the key \"*\" is the fallback for unlisted models)", key)
+		}
+		if p.InputPerMTok == "" {
+			return fmt.Errorf("prices[%q]: input_per_mtok must not be empty (use \"0\" for a free local model)", key)
+		}
+		if _, err := ParseDecimalMicroUSD(p.InputPerMTok); err != nil {
+			return fmt.Errorf("prices[%q]: input_per_mtok: %w", key, err)
+		}
+		if p.OutputPerMTok == "" {
+			return fmt.Errorf("prices[%q]: output_per_mtok must not be empty (use \"0\" for a free local model)", key)
+		}
+		if _, err := ParseDecimalMicroUSD(p.OutputPerMTok); err != nil {
+			return fmt.Errorf("prices[%q]: output_per_mtok: %w", key, err)
+		}
+	}
+	return nil
 }
 
 // tzByteOK reports whether c can appear in an IANA time zone name.
@@ -575,6 +752,9 @@ func (s *Service) Validate() error {
 	}
 	if s.DailyRequestCap < 0 {
 		return errors.New("daily_request_cap cannot be negative")
+	}
+	if err := s.validateSpendFields(); err != nil {
+		return err
 	}
 	if s.Revoked != "" {
 		if _, err := time.Parse(time.RFC3339, s.Revoked); err != nil {

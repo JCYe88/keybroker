@@ -31,14 +31,20 @@ type Entry struct {
 	// path, unknown service, bad token) and on logs written before KB-008,
 	// so the key is omitted entirely when empty (omitempty). The field
 	// never carries a token, only the agent name from the config.
-	Agent    string `json:"agent,omitempty"`
-	Method   string `json:"method"`
-	Path     string `json:"path"`
-	Decision string `json:"decision"` // "allow", "deny" or "decoy"
-	Reason   string `json:"reason,omitempty"`
-	Status   int    `json:"status,omitempty"`
-	Prev     string `json:"prev"`
-	MAC      string `json:"mac"`
+	Agent string `json:"agent,omitempty"`
+	// CostMicroUSD is the price of the request in micro-dollars (1 USD =
+	// 1,000,000), set only on "upstream" entries of spend-capped requests
+	// (KB-010) whose cost keybroker could read. Logs written before KB-010
+	// have no such key, and the omitempty tag keeps it out of every other
+	// entry, so old logs still verify and new ones carry the same shape.
+	CostMicroUSD int64  `json:"cost_micro_usd,omitempty"`
+	Method       string `json:"method"`
+	Path         string `json:"path"`
+	Decision     string `json:"decision"` // "allow", "deny" or "decoy"
+	Reason       string `json:"reason,omitempty"`
+	Status       int    `json:"status,omitempty"`
+	Prev         string `json:"prev"`
+	MAC          string `json:"mac"`
 }
 
 // Log appends entries to a file.
