@@ -105,7 +105,7 @@ func PresetForEnvVar(envVar string) (string, bool) {
 // {secret} placeholder exactly once, a value carrying CR or LF bytes (which
 // would allow header injection), and a value whose leftover text (the format
 // with {secret} removed) contains a run of 20 or more token-like characters
-// ([A-Za-z0-9_.+-/=]), because that run is the shape of a real API key.
+// ([A-Za-z0-9_.+/=-]), because that run is the shape of a real API key.
 //
 // Threat: a key typed on the command line is written to the user's shell
 // history file in plain text. keybroker cannot remove it from history, so the
