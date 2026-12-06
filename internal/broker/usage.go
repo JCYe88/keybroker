@@ -56,11 +56,31 @@ func (u *Usage) dayKey(now time.Time) string {
 	return now.In(u.loc).Format("2006-01-02")
 }
 
-// Take reserves one request for service under cap (0 = unlimited).
-// It returns false when the daily cap is reached. An unwritable usage file
-// fails closed: Take returns the error and the request is denied, so a cap
-// cannot be bypassed by making the file unwritable.
-func (u *Usage) Take(service string, limit int, now time.Time) (bool, error) {
+// CapRefusal says which cap refused a request.
+type CapRefusal int
+
+const (
+	// CapOK means a slot was reserved under every cap that applies.
+	CapOK CapRefusal = iota
+	// CapRefusedService means the service's daily cap is full. The count
+	// covers every token of the service (KB-008 D3).
+	CapRefusedService
+	// CapRefusedAgent means the matched agent's own daily cap is full.
+	CapRefusedAgent
+)
+
+// TakeBoth reserves one request for one token of a service, checking the
+// service cap and the agent cap under one lock, then increments both
+// counters. It returns the cap that refused, or CapOK. An agent cap of 0
+// means no agent cap; an empty agent string means no agent counter is
+// charged (the broker passes it only for the default token, which has no
+// agent cap). Agent counts live in the same counts map under the
+// key "<service>/<agent>" (service names cannot contain "/"). A refused
+// request moves neither counter, so a cap check can never charge a request
+// that was denied. An unwritable usage file fails closed: TakeBoth returns
+// the error and the request is denied, so a cap cannot be bypassed by
+// making the file unwritable.
+func (u *Usage) TakeBoth(service string, serviceCap int, agent string, agentCap int, now time.Time) (CapRefusal, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	day := u.dayKey(now)
@@ -68,21 +88,49 @@ func (u *Usage) Take(service string, limit int, now time.Time) (bool, error) {
 		u.Day = day
 		u.Counts = map[string]int{}
 	}
-	if limit > 0 && u.Counts[service] >= limit {
-		return false, nil
+	agentKey := service + "/" + agent
+	if serviceCap > 0 && u.Counts[service] >= serviceCap {
+		return CapRefusedService, nil
+	}
+	if agentCap > 0 && u.Counts[agentKey] >= agentCap {
+		return CapRefusedAgent, nil
 	}
 	u.Counts[service]++
-	return true, u.saveLocked()
+	u.Counts[agentKey]++
+	return CapOK, u.saveLocked()
+}
+
+// Take reserves one request for a service under its cap (0 = unlimited),
+// with no agent cap. It returns false when the daily cap is reached.
+// An unwritable usage file fails closed, like TakeBoth.
+func (u *Usage) Take(service string, limit int, now time.Time) (bool, error) {
+	ok, err := u.TakeBoth(service, limit, "", 0, now)
+	if err != nil || ok != CapOK {
+		return false, err
+	}
+	return true, nil
 }
 
 // Today returns today's count for a service, in the Usage's zone.
 func (u *Usage) Today(service string, now time.Time) int {
+	return u.countToday(service, now)
+}
+
+// TodayAgent returns today's count for one agent token of a service, in
+// the Usage's zone. It backs the per-agent lines in `list`.
+func (u *Usage) TodayAgent(service, agent string, now time.Time) int {
+	return u.countToday(service+"/"+agent, now)
+}
+
+// countToday returns today's count for a counts-map key, or 0 when the
+// stored day is not the current local day.
+func (u *Usage) countToday(key string, now time.Time) int {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.Day != u.dayKey(now) {
 		return 0
 	}
-	return u.Counts[service]
+	return u.Counts[key]
 }
 
 // ResetsAt returns the next 00:00 in the Usage's zone: the moment the daily
