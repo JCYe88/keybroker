@@ -27,11 +27,11 @@ Bad keys slipped into the vault silently twice during testing.
 - [x] The verify request only goes to the pinned upstream host and never logs the key.
 - [x] Tests use `httptest.NewTLSServer` for success, rejection and network failure.
 
-### KB-004: Daily caps reset at local midnight (status: todo)
+### KB-004: Daily caps reset at local midnight (status: done)
 Caps currently reset at 00:00 UTC, which is 4pm in California.
-- [ ] Caps reset at local midnight by default. Config gains an optional `timezone` (IANA name); invalid values fail validation.
-- [ ] `list` shows when the cap resets.
-- [ ] Existing `usage.json` files keep working.
+- [x] Caps reset at local midnight by default. Config gains an optional `timezone` (IANA name); invalid values fail validation.
+- [x] `list` shows when the cap resets.
+- [x] Existing `usage.json` files keep working.
 
 ### KB-005: Clarify decision vs upstream status (status: todo)
 Audit entries show `"decision":"allow","status":401`, which reads as a contradiction.
