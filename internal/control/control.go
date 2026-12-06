@@ -10,8 +10,9 @@
 //
 // Threat: any local process must be unable to unseal the broker without the
 // passphrase. The socket lives in a 0700 home directory and is chmod 0600,
-// so only the owner can connect; on darwin and linux the broker also reads
-// the peer's UID and refuses anyone else (peer.go). Nothing here stores the
+// so only the owner can connect; on linux the broker also reads the peer's
+// UID and refuses anyone else (peer_linux.go), and elsewhere the
+// permissions are the whole check (peer_other.go). Nothing here stores the
 // passphrase: it is used to open the vault and then wiped from memory.
 package control
 
@@ -81,8 +82,9 @@ type Server struct {
 	path           string
 	handler        Handler
 	ln             net.Listener
-	readTimeout    time.Duration // zero means ReadTimeout; tests lower it
-	wrongPassDelay time.Duration // zero means WrongPassDelay; tests lower it
+	readTimeout    time.Duration               // zero means ReadTimeout; tests lower it
+	wrongPassDelay time.Duration               // zero means WrongPassDelay; tests lower it
+	peerUID        func(net.Conn) (int, error) // nil means the platform PeerUID
 }
 
 // Listen prepares and starts the control socket at path.
@@ -96,6 +98,9 @@ type Server struct {
 //     and the file is left untouched: deleting it could destroy user data
 //     or hide a symlink attack aimed at whatever the broker writes next.
 //   - A leftover socket file from a dead broker is removed before listening.
+//     A socket that still answers a dial is refused with "another broker is
+//     running": removing it would silence the control channel of the broker
+//     that is already serving.
 //
 // After the listen succeeds the socket is chmod 0600 so only the owner can
 // connect even if the home directory permissions were loosened later.
@@ -115,7 +120,9 @@ func Listen(path string, h Handler) (*Server, error) {
 		return nil, fmt.Errorf("listen on %s: %w", path, err)
 	}
 	// The socket itself gets the same 0600 as every secret-bearing file.
-	// chmod before serving so no peer can connect in the gap.
+	// Connections can queue in the kernel's backlog before the chmod lands;
+	// the 0700 home directory the socket file lives in covers that gap,
+	// since only its owner can reach the file at all.
 	if err := os.Chmod(path, 0o600); err != nil {
 		ln.Close()
 		os.Remove(path)
@@ -129,6 +136,10 @@ func (s *Server) setReadTimeout(d time.Duration) { s.readTimeout = d }
 
 // setWrongPassDelay overrides the anti-guessing sleep. Tests only.
 func (s *Server) setWrongPassDelay(d time.Duration) { s.wrongPassDelay = d }
+
+// setPeerUID replaces the peer-UID check. Tests only: it lets the
+// fail-closed behavior run on platforms where the real check is absent.
+func (s *Server) setPeerUID(fn func(net.Conn) (int, error)) { s.peerUID = fn }
 
 // SetWrongPassDelayForTest overrides the anti-guessing sleep from another
 // package's tests. It must be called before Serve starts. The delay stays
@@ -173,13 +184,18 @@ func (s *Server) handle(conn net.Conn) {
 	// Peer UID check where the OS and standard library support it (linux).
 	// Threat: a process running as a different user reaching the socket
 	// through a path the directory permissions do not cover (for example a
-	// bind mount or an inherited fd). Elsewhere the 0600 socket inside the
+	// bind mount or an inherited fd). Fail closed: any error reading the
+	// peer's UID drops the connection. Elsewhere the 0600 socket inside the
 	// 0700 home directory is the check; see peer_other.go.
-	if PeerCheckAvailable() {
-		if uid, err := PeerUID(conn); err == nil {
-			if owner := os.Getuid(); uid != owner {
-				return // refuse silently: a wrong-UID peer learns nothing
-			}
+	if s.peerUID != nil {
+		uid, err := s.peerUID(conn)
+		if err != nil || uid != os.Getuid() {
+			return // refuse silently: the peer learns nothing
+		}
+	} else if PeerCheckAvailable() {
+		uid, err := PeerUID(conn)
+		if err != nil || uid != os.Getuid() {
+			return // refuse silently: the peer learns nothing
 		}
 	}
 	line, err := readLine(conn)
@@ -260,7 +276,9 @@ func readLine(r io.Reader) ([]byte, error) {
 
 // clearStaleSocket removes a leftover socket file at path, refusing anything
 // that is not a socket. Lstat, never Stat: a symlink at the path must be
-// refused, not followed.
+// refused, not followed. A socket that still answers a dial belongs to a
+// running broker and is left alone: removing it would silence the control
+// channel of a broker that is still serving.
 func clearStaleSocket(path string) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -271,6 +289,18 @@ func clearStaleSocket(path string) error {
 	}
 	if fi.Mode()&os.ModeSocket == 0 {
 		return fmt.Errorf("%s exists and is not a socket; remove it and start again", path)
+	}
+	// Dial before removing. A socket that accepts is a live broker's:
+	// refuse instead of stealing its control channel. Anything that does
+	// not answer within the timeout counts as live too; a stale socket
+	// answers with connection refused immediately.
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		conn.Close()
+		return fmt.Errorf("another broker is running (%s answers); stop it first", path)
+	}
+	if !isSocketRefused(err) {
+		return fmt.Errorf("probe control socket %s: %w; if no broker is running, remove the file and start again", path, err)
 	}
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("remove stale control socket %s: %w", path, err)

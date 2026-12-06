@@ -214,6 +214,10 @@ func (b *Broker) AuditNow() *audit.Log { return b.snapshot().audit }
 // already bound, so it cannot move without a restart.
 func (b *Broker) ListenAddr() string { return b.snapshot().cfg.Listen }
 
+// ConfigNow returns the current config so the control handler can compare
+// fields a reload must not change (listen address, timezone).
+func (b *Broker) ConfigNow() *config.Config { return b.snapshot().cfg }
+
 // SecretsNow returns the current secrets map so tests can assert what a
 // reload or unseal put into service.
 func (b *Broker) SecretsNow() map[string]string { return b.snapshot().secrets }

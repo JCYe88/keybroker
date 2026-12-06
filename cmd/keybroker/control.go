@@ -32,6 +32,10 @@ type controlHandler struct {
 // sealed state stays until all checks pass, so any failure keeps the broker
 // sealed and returns the error text (never the passphrase).
 //
+// The listen address cannot change here either: the HTTP listener and the
+// Host allow list were built from the config read at sealed start, so a
+// differing address is refused with instructions to restart, same as Reload.
+//
 // Threat: a process that can reach the socket must still not be able to
 // serve a single request without the real passphrase; a half-validated
 // config must never go into service.
@@ -42,6 +46,9 @@ func (h *controlHandler) Unlock(passphrase string) error {
 	cfg, err := config.Load(h.p.config)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+	if cfg.Listen != h.b.ListenAddr() {
+		return errors.New("listen address changed; restart the broker")
 	}
 	v, err := vault.Unlock(h.p.vault, passphrase)
 	if err != nil {
@@ -66,20 +73,27 @@ func (h *controlHandler) Unlock(passphrase string) error {
 // reload changes nothing: every failure returns before the swap, so the
 // old config keeps serving.
 //
-// The listen address cannot change on reload: the HTTP listener is already
-// bound to the address from startup, so a differing address is refused
-// with instructions to restart.
+// Two fields cannot change on reload: the listen address (the HTTP
+// listener is already bound to the address from startup) and the timezone
+// (the usage counters keep the zone they were loaded with, and caps reset
+// in that zone). Both are refused with instructions to restart.
 func (h *controlHandler) Reload(passphrase string) error {
 	if h.b.Sealed() {
 		return errors.New(broker.SealedMessage)
 	}
-	old := h.b.ListenAddr()
+	old := h.b.ConfigNow()
 	newCfg, err := config.Load(h.p.config)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	if newCfg.Listen != old {
+	if newCfg.Listen != old.Listen {
 		return errors.New("listen address changed; restart the broker")
+	}
+	if newCfg.Timezone != old.Timezone {
+		return errors.New("timezone changed; restart the broker")
+	}
+	if len(newCfg.Services) == 0 {
+		return errors.New("no services configured; add one with `keybroker add`")
 	}
 	v, err := vault.Unlock(h.p.vault, passphrase)
 	if err != nil {

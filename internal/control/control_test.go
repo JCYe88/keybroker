@@ -173,6 +173,30 @@ func TestStaleSocketRemoved(t *testing.T) {
 	}
 }
 
+// TestSecondListenRefusedWhileLive: a socket that still answers a dial
+// belongs to a running broker. The second Listen must refuse and leave the
+// socket alone, and the first broker must still answer status afterwards.
+// Threat: a second `keybroker run` deleting the first broker's control
+// socket would silence unlock and reload for the broker that is serving.
+func TestSecondListenRefusedWhileLive(t *testing.T) {
+	h := &fakeHandler{state: "sealed"}
+	srv := startServer(t, h)
+
+	_, err := Listen(srv.path, &fakeHandler{state: "sealed"})
+	if err == nil {
+		t.Fatal("second Listen on a live socket must fail")
+	}
+	if !strings.Contains(err.Error(), "another broker is running") || !strings.Contains(err.Error(), srv.path) {
+		t.Fatalf("error = %v, want the running-broker refusal naming the path", err)
+	}
+
+	// The first broker's socket is untouched and still serves.
+	resp := send(t, srv, Request{Op: OpStatus})
+	if !resp.OK || resp.State != "sealed" {
+		t.Fatalf("first broker stopped answering after the refused Listen: %+v", resp)
+	}
+}
+
 // TestOversizedRequestDropped is AC5: a request line over 4096 bytes is
 // dropped without a response, and the broker keeps serving the next one.
 func TestOversizedRequestDropped(t *testing.T) {
@@ -313,6 +337,54 @@ func TestPeerUIDMatchesOwner(t *testing.T) {
 	}
 	if uid != os.Getuid() {
 		t.Fatalf("peer uid %d, want %d", uid, os.Getuid())
+	}
+}
+
+// TestPeerUIDCheckFailsClosed is the review-1 attack test, run with an
+// injected peer-UID function so it works on every platform: an error from
+// the check drops the connection, a different UID drops it, and the same
+// UID is served. Threat: fail-open would let a peer whose credentials
+// cannot be read (or belong to another user) through the socket.
+func TestPeerUIDCheckFailsClosed(t *testing.T) {
+	t.Run("check error drops connection", func(t *testing.T) {
+		srv := startServer(t, &fakeHandler{state: "sealed"}, func(s *Server) {
+			s.setPeerUID(func(net.Conn) (int, error) { return 0, errors.New("credential read failed") })
+		})
+		wantDropped(t, srv)
+	})
+	t.Run("wrong uid drops connection", func(t *testing.T) {
+		srv := startServer(t, &fakeHandler{state: "sealed"}, func(s *Server) {
+			s.setPeerUID(func(net.Conn) (int, error) { return os.Getuid() + 1, nil })
+		})
+		wantDropped(t, srv)
+	})
+	t.Run("same uid is served", func(t *testing.T) {
+		srv := startServer(t, &fakeHandler{state: "sealed"}, func(s *Server) {
+			s.setPeerUID(func(net.Conn) (int, error) { return os.Getuid(), nil })
+		})
+		resp := send(t, srv, Request{Op: OpStatus})
+		if !resp.OK || resp.State != "sealed" {
+			t.Fatalf("same-UID peer was not served: %+v", resp)
+		}
+	})
+}
+
+// wantDropped connects, sends a valid status request and asserts the
+// server answers with nothing: the connection is closed without a reply.
+func wantDropped(t *testing.T, srv *Server) {
+	t.Helper()
+	conn, err := net.Dial("unix", srv.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte(`{"op":"status"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1)
+	if _, err := conn.Read(buf); err == nil {
+		t.Fatalf("dropped peer got a response: %q", buf)
 	}
 }
 

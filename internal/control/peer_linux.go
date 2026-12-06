@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"syscall"
-	"unsafe"
 )
 
 // PeerCheckAvailable reports whether PeerUID can read the connecting
@@ -18,8 +17,7 @@ func PeerCheckAvailable() bool { return true }
 // PeerUID returns the UID of the process on the other end of conn, using
 // the Linux SO_PEERCRED socket option. The kernel fills in the struct, so
 // the value cannot be forged by the peer. Returns an error when the peer
-// UID cannot be determined; the caller then falls back to the socket's
-// 0600 permissions and the 0700 home directory.
+// UID cannot be determined; the caller drops the connection (fail closed).
 func PeerUID(conn net.Conn) (int, error) {
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {
@@ -29,21 +27,10 @@ func PeerUID(conn net.Conn) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	var cred syscall.Ucred
+	var cred *syscall.Ucred
 	var opErr error
 	if err := raw.Control(func(fd uintptr) {
-		// syscall.GetsockoptUcred exists but its wrapper signature varies
-		// across Go versions; the raw three-argument form is stable.
-		var n uintptr
-		_, _, opErr = syscall.Syscall6(
-			syscall.SYS_GETSOCKOPT,
-			fd,
-			uintptr(syscall.SOL_SOCKET),
-			uintptr(syscall.SO_PEERCRED),
-			uintptr(unsafe.Pointer(&cred)),
-			uintptr(unsafe.Sizeof(cred)),
-			uintptr(unsafe.Pointer(&n)),
-		)
+		cred, opErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 	}); err != nil {
 		return 0, err
 	}

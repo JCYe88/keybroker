@@ -438,6 +438,34 @@ func TestReloadFailuresChangeNothing(t *testing.T) {
 			t.Fatalf("old config must still serve: %d", rec.Code)
 		}
 	})
+	t.Run("empty services", func(t *testing.T) {
+		e := newFlowEnv(t, "alpha")
+		if resp := e.op(t, control.OpUnlock, sentinelPass); !resp.OK {
+			t.Fatalf("unlock: %+v", resp)
+		}
+		e.writeConfigOnDisk(t, func(c *config.Config) { c.Services = map[string]*config.Service{} })
+		resp := e.op(t, control.OpReload, sentinelPass)
+		if resp.OK || !strings.Contains(resp.Error, "no services configured") {
+			t.Fatalf("resp = %+v, want the empty-services refusal", resp)
+		}
+		if rec := e.do(t, "alpha", e.phantom["alpha"]); rec.Code != http.StatusOK {
+			t.Fatalf("old config must still serve: %d", rec.Code)
+		}
+	})
+	t.Run("changed timezone", func(t *testing.T) {
+		e := newFlowEnv(t, "alpha")
+		if resp := e.op(t, control.OpUnlock, sentinelPass); !resp.OK {
+			t.Fatalf("unlock: %+v", resp)
+		}
+		e.writeConfigOnDisk(t, func(c *config.Config) { c.Timezone = "America/Los_Angeles" })
+		resp := e.op(t, control.OpReload, sentinelPass)
+		if resp.OK || !strings.Contains(resp.Error, "timezone changed") {
+			t.Fatalf("resp = %+v, want the timezone refusal", resp)
+		}
+		if rec := e.do(t, "alpha", e.phantom["alpha"]); rec.Code != http.StatusOK {
+			t.Fatalf("old config must still serve: %d", rec.Code)
+		}
+	})
 }
 
 // TestReloadOnSealedBrokerRefuses: reload on a sealed broker returns the
@@ -520,6 +548,25 @@ func TestConcurrentRequestsDuringReload(t *testing.T) {
 	// After the last reload beta must work.
 	if rec := e.do(t, "beta", tokenB); rec.Code != http.StatusOK {
 		t.Fatalf("beta after reloads: %d", rec.Code)
+	}
+}
+
+// TestUnlockRefusesChangedListenAddress: Unlock re-reads config.json, but
+// the HTTP listener and the Host allow list come from the config read at
+// sealed start. A changed listen address is refused with the restart
+// message, and the broker stays sealed.
+func TestUnlockRefusesChangedListenAddress(t *testing.T) {
+	e := newFlowEnv(t, "alpha")
+	e.writeConfigOnDisk(t, func(c *config.Config) { c.Listen = "127.0.0.1:9999" })
+	resp := e.op(t, control.OpUnlock, sentinelPass)
+	if resp.OK || !strings.Contains(resp.Error, "listen address changed") {
+		t.Fatalf("resp = %+v, want the listen-address refusal", resp)
+	}
+	if !e.b.Sealed() {
+		t.Fatal("broker must stay sealed after a refused unlock")
+	}
+	if rec := e.do(t, "alpha", e.phantom["alpha"]); rec.Code != http.StatusLocked {
+		t.Fatalf("status %d, want 423 sealed", rec.Code)
 	}
 }
 
