@@ -20,12 +20,12 @@ A user typed their real key into `--format`, which put it in shell history.
 - [x] The error tells the user the key may now be in shell history and suggests rotating it.
 - [x] Tests cover a valid format, a missing placeholder and an embedded key.
 
-### KB-003: Verify the key before saving it (status: todo)
+### KB-003: Verify the key before saving it (status: done)
 Bad keys slipped into the vault silently twice during testing.
-- [ ] After the user pastes a key, `add` makes one request to the service's verify endpoint on the pinned upstream (presets define it, for example `GET /v1/models`; custom services use `--verify-path`).
-- [ ] 2xx saves the key. 401/403 refuses to save and says the provider rejected the key. Network errors refuse to save unless `--no-verify` is passed.
-- [ ] The verify request only goes to the pinned upstream host and never logs the key.
-- [ ] Tests use `httptest.NewTLSServer` for success, rejection and network failure.
+- [x] After the user pastes a key, `add` makes one request to the service's verify endpoint on the pinned upstream (presets define it, for example `GET /v1/models`; custom services use `--verify-path`).
+- [x] 2xx saves the key. 401/403 refuses to save and says the provider rejected the key. Network errors refuse to save unless `--no-verify` is passed.
+- [x] The verify request only goes to the pinned upstream host and never logs the key.
+- [x] Tests use `httptest.NewTLSServer` for success, rejection and network failure.
 
 ### KB-004: Daily caps reset at local midnight (status: todo)
 Caps currently reset at 00:00 UTC, which is 4pm in California.

@@ -23,6 +23,10 @@ import (
 	"keybroker/internal/fsutil"
 	"keybroker/internal/prompt"
 	"keybroker/internal/vault"
+
+	// Embeds the IANA time zone database so config.Load validates timezone
+	// the same way on every OS, even where the system database is missing.
+	_ "time/tzdata"
 )
 
 const usage = `keybroker: let AI agents use your API keys without ever seeing them.
@@ -436,7 +440,15 @@ func cmdList() error {
 	if err != nil {
 		return err
 	}
-	u, err := broker.LoadUsage(p.usage)
+	loc, err := cfg.Location()
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	if line := capsResetLine(cfg, loc, now); line != "" {
+		fmt.Println(line)
+	}
+	u, err := broker.LoadUsage(p.usage, loc)
 	if err != nil {
 		return err
 	}
@@ -444,7 +456,6 @@ func cmdList() error {
 		fmt.Println("No services yet. Try `keybroker add openai`.")
 		return nil
 	}
-	now := time.Now()
 	for _, n := range cfg.Names() {
 		s := cfg.Services[n]
 		capS := "no cap"
@@ -458,6 +469,38 @@ func cmdList() error {
 		}
 	}
 	return nil
+}
+
+// capsResetLine is the `list` header line telling the user when daily caps
+// reset and the countdown to the reset. It returns "" when no service has a
+// daily cap, so nothing prints for configurations that have no caps to reset.
+// Pure function of its arguments so tests can pin `now`.
+func capsResetLine(cfg *config.Config, loc *time.Location, now time.Time) string {
+	hasCap := false
+	for _, s := range cfg.Services {
+		if s.DailyRequestCap > 0 {
+			hasCap = true
+			break
+		}
+	}
+	if !hasCap {
+		return ""
+	}
+	d := time.Duration(nextLocalMidnight(loc, now).Sub(now))
+	hours := int(d.Hours())
+	minutes := int(d.Minutes()) - hours*60
+	if cfg.Timezone == "" {
+		return fmt.Sprintf("Daily caps reset at 00:00 this computer's time (%s, in %dh %dm).", now.In(loc).Format("MST"), hours, minutes)
+	}
+	return fmt.Sprintf("Daily caps reset at 00:00 %s (in %dh %dm).", cfg.Timezone, hours, minutes)
+}
+
+// nextLocalMidnight computes the next 00:00 in loc, mirroring
+// broker.Usage.ResetsAt without needing a Usage instance (list reads config
+// and usage separately).
+func nextLocalMidnight(loc *time.Location, now time.Time) time.Time {
+	y, m, d := now.In(loc).Date()
+	return time.Date(y, m, d+1, 0, 0, 0, 0, loc)
 }
 
 func cmdEnv() error {
@@ -532,7 +575,11 @@ func cmdRun() error {
 		return err
 	}
 	defer log.Close()
-	u, err := broker.LoadUsage(p.usage)
+	loc, err := cfg.Location()
+	if err != nil {
+		return err
+	}
+	u, err := broker.LoadUsage(p.usage, loc)
 	if err != nil {
 		return err
 	}
