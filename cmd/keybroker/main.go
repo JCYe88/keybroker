@@ -32,6 +32,11 @@ import (
 	_ "time/tzdata"
 )
 
+// version is the keybroker build version. A plain build says "dev"; the
+// release workflow injects the git tag at build time with
+// -ldflags "-X main.version=<tag>" (KB-013).
+var version = "dev"
+
 const usage = `keybroker: let AI agents use your API keys without ever seeing them.
 
 Usage:
@@ -52,6 +57,7 @@ Usage:
   keybroker reload                    Re-read config and vault without restarting
   keybroker service install|uninstall Start at login on macOS (writes a launchd plist)
   keybroker verify-audit [--show]     Check the audit log; --show prints the entries as a table
+  keybroker version                   Print the keybroker version (reads no config or vault)
 
 Presets: openai, anthropic, github (read-only by default), openai-compatible (self-hosted; needs --upstream)
 Custom:  keybroker add myapi --upstream https://api.example.com --header Authorization \
@@ -104,6 +110,7 @@ var commands = map[string]func([]string) error{
 	"reload":       func([]string) error { return cmdReload() },
 	"service":      cmdService,
 	"verify-audit": cmdVerifyAudit,
+	"version":      cmdVersion,
 }
 
 // dispatch runs one subcommand with its arguments.
@@ -833,6 +840,17 @@ func cmdService(args []string) error {
 	default:
 		return fmt.Errorf("unknown service command %q; use: keybroker service install|uninstall", args[0])
 	}
+}
+
+// cmdVersion prints the build version and exits. It reads no config, vault
+// or home directory and needs no passphrase, so it works on a machine where
+// keybroker was never initialised and never creates anything.
+func cmdVersion(args []string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("version takes no arguments; usage: keybroker version")
+	}
+	fmt.Printf("keybroker %s\n", version)
+	return nil
 }
 
 func cmdVerifyAudit(args []string) error {

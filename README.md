@@ -1,4 +1,4 @@
-# keybroker (prototype)
+# keybroker
 
 **Let AI agents use your API keys without ever seeing them.**
 
@@ -25,7 +25,38 @@ and even there it can only do what your rules allow.
 
 ---
 
-## Build
+## Quick start
+
+### Install from a release
+
+Every release page carries four archives (macOS and Linux, amd64 and arm64),
+each holding the `keybroker` binary, `LICENSE` and `README.md`, plus a
+`SHA256SUMS` file. Download the archive for your OS and `SHA256SUMS`, then
+check the download:
+
+```bash
+# Linux
+sha256sum -c --ignore-missing SHA256SUMS
+
+# macOS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+```
+
+Both must print `OK` for your archive before you extract it:
+
+```bash
+tar -xzf keybroker_<tag>_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/').tar.gz
+sudo mv keybroker /usr/local/bin/
+keybroker version
+```
+
+Release binaries are **not signed**. A checksum only proves your download
+matches the file on the release page; it cannot tell you the release page
+itself was not tampered with. Release signing is not decided yet. No
+Windows binaries are provided in v0.1; the Linux build may work under WSL,
+but this is untested.
+
+### Build from source
 
 Needs Go 1.24+. There are **zero third-party dependencies** (standard library
 only), so there's nothing for a supply-chain attacker to poison.
@@ -35,32 +66,49 @@ go build -trimpath -o keybroker ./cmd/keybroker
 go test -race ./...
 ```
 
-Build it yourself from source rather than downloading binaries from strangers.
-That's the whole point of a security tool.
-
-## Quick start
+### Your first two minutes
 
 ```bash
-./keybroker init                       # choose a vault passphrase (12+ chars)
+keybroker init        # create the encrypted vault; choose a passphrase (12+ chars)
+keybroker add openai  # paste your real OpenAI key when asked (input hidden)
+keybroker run         # start the broker (asks for the passphrase)
+```
 
-# Option A: move keys out of an existing .env (dry run first)
-./keybroker migrate-env path/to/.env
-./keybroker migrate-env path/to/.env --yes
+`add` checks the key with OpenAI, saves it to the vault and prints a phantom
+token once:
 
-# Option B: add keys one at a time (input is hidden)
-./keybroker add openai
-./keybroker add anthropic
-./keybroker add github                 # read-only by default (GET/HEAD)
+```
+OPENAI_API_KEY=kb_EXAMPLE
+OPENAI_BASE_URL=http://127.0.0.1:8787/s/openai/v1
+```
 
-./keybroker run                        # start the broker (asks for the passphrase)
+Point your agent at those two values: base URL
+`http://127.0.0.1:8787/s/openai/v1`, API key the `kb_` token `add`
+printed. Send it any request the rules allow (the preset allows
+`GET /v1/models` and `POST /v1/chat/completions`), then watch the broker log
+it:
+
+```bash
+keybroker verify-audit --show
+```
+
+The table shows the request with its decision. See
+[Reading the audit log](#reading-the-audit-log) for what each column means.
+
+### Move keys out of an existing .env
+
+```bash
+# dry run first
+keybroker migrate-env path/to/.env
+keybroker migrate-env path/to/.env --yes
 ```
 
 After `migrate-env`, your `.env` looks like this:
 
 ```
-OPENAI_API_KEY=kb_IbjPedJ_4aeFZzQ4Pc_Dhn2lD6g1mj1WJw1uoUNgXvg
+OPENAI_API_KEY=kb_EXAMPLE_OPENAI
 OPENAI_BASE_URL=http://127.0.0.1:8787/s/openai/v1
-ANTHROPIC_API_KEY=kb_q0dvbsVt_jpWVAaZ98k125mKI1hGK7sVnbulgcmcqTk
+ANTHROPIC_API_KEY=kb_EXAMPLE_ANTHROPIC
 ANTHROPIC_BASE_URL=http://127.0.0.1:8787/s/anthropic
 ```
 
@@ -200,6 +248,7 @@ rules and caps you set.
 | `keybroker service uninstall` | Prints the launchctl bootout command and removes the plist. |
 | `keybroker verify-audit` | Checks the audit log hasn't been edited. |
 | `keybroker verify-audit --show` | Same check, then prints the verified entries as a table. See [Reading the audit log](#reading-the-audit-log). |
+| `keybroker version` | Prints the version. Reads no config, vault or home directory. |
 
 Files live in `~/.keybroker/` (override with `KEYBROKER_HOME`): `config.json`,
 `vault.json`, `audit.log` and `usage.json`, all mode `0600` in a `0700` folder.
@@ -221,7 +270,7 @@ This prints the token once. Paste it where you want the tripwire:
 
 ```
 # /tmp/old-backup/.env  (nobody should be reading this anymore)
-OPENAI_API_KEY=kb_IbjPedJ_4aeFZzQ4Pc_Dhn2lD6g1mj1WJw1uoUNgXvg
+OPENAI_API_KEY=kb_EXAMPLE_DECOY
 ```
 
 If any request reaching the broker carries that token, the broker denies it
@@ -724,3 +773,7 @@ internal/envfile/     .env rewriting (+ tests)
 internal/prompt/      hidden terminal input (no dependencies)
 internal/fsutil/      atomic 0600 writes, permission checks
 ```
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
