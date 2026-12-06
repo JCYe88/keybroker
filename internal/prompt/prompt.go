@@ -25,7 +25,9 @@ func Hidden(label string) (string, error) {
 	if tty {
 		if err := stty("-echo"); err == nil {
 			defer func() {
-				_ = stty("echo")
+				if err := stty("echo"); err != nil {
+					fmt.Fprintln(os.Stderr, "warning: could not re-enable terminal echo; run: stty echo")
+				}
 				fmt.Fprintln(os.Stderr)
 			}()
 		}

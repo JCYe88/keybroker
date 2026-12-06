@@ -590,7 +590,9 @@ func cmdRun() error {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shut)
+		if err := srv.Shutdown(shut); err != nil {
+			fmt.Fprintln(os.Stderr, "error: graceful shutdown failed:", err)
+		}
 	}()
 	fmt.Printf("keybroker listening on http://%s (loopback only). Ctrl+C to stop.\n", cfg.Listen)
 	for _, n := range cfg.Names() {
