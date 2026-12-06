@@ -79,3 +79,70 @@ func TestPresetsAreValid(t *testing.T) {
 		}
 	}
 }
+
+// fakeKey is an obvious test value, never a real key.
+const fakeKey = "sk-EXAMPLE-0000000000000000000000"
+
+// TestCheckAuthFormat proves CheckAuthFormat blocks a key typed into
+// --format (which lands in shell history) and that its error never echoes the
+// rejected value.
+func TestCheckAuthFormat(t *testing.T) {
+	run19 := strings.Repeat("a", 19)
+	run20 := strings.Repeat("b", 20)
+	cases := []struct {
+		name   string
+		format string
+		ok     bool
+	}{
+		{name: "bearer template", format: "Bearer {secret}", ok: true},
+		{name: "bare placeholder", format: "{secret}", ok: true},
+		{name: "custom template", format: "Token token={secret}", ok: true},
+		{name: "basic template", format: "Basic {secret}", ok: true},
+		{name: "19-char run passes", format: run19 + " {secret}", ok: true},
+		{name: "missing placeholder", format: "Bearer"},
+		{name: "wrong case placeholder", format: "{SECRET}"},
+		{name: "empty format", format: ""},
+		{name: "placeholder twice", format: "{secret} {secret}"},
+		{name: "crlf injection", format: "Bearer {secret}\r\nX-Evil: 1"},
+		{name: "trailing newline", format: "Bearer {secret}\n"},
+		{name: "key without placeholder", format: "Bearer " + fakeKey},
+		{name: "key with placeholder", format: "{secret} " + fakeKey},
+		{name: "phantom token with placeholder", format: "Bearer {secret}kb_EXAMPLE00000000000000000000"},
+		{name: "20-char run fails", format: "x {secret} " + run20},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckAuthFormat(tc.format)
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("expected acceptance, got error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected rejection, got nil")
+			}
+			msg := err.Error()
+			// The mandated error text quotes the example template
+			// --format "Bearer {secret}", so an input that is only part of that
+			// fixed sentence ("", "Bearer") would false-positive. Compare
+			// against the message with the fixed example phrase removed.
+			msgNoExample := strings.ReplaceAll(msg, `--format "Bearer {secret}"`, "")
+			if tc.format != "" && strings.Contains(msgNoExample, tc.format) {
+				t.Errorf("error echoes the rejected value: %q", msg)
+			}
+			if strings.Contains(msg, "sk-EXAMPLE") || strings.Contains(msg, "kb_EXAMPLE") {
+				t.Errorf("error echoes a fake key fragment: %q", msg)
+			}
+			if !strings.Contains(strings.ToLower(msg), "shell history") {
+				t.Errorf("error does not mention shell history: %q", msg)
+			}
+			if !strings.Contains(strings.ToLower(msg), "rotate") {
+				t.Errorf("error does not say to rotate: %q", msg)
+			}
+			if !strings.Contains(msg, "Nothing was saved") {
+				t.Errorf("error does not say nothing was saved: %q", msg)
+			}
+		})
+	}
+}

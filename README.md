@@ -95,6 +95,11 @@ the file. Delete the duplicates, keep one line, then run `migrate-env` again.
   --cap 200 --env STRIPE_API_KEY
 ```
 
+Type `{secret}` literally in `--format`; never type the key itself. Shells save
+every command line to a history file in plain text, so a key in `--format`
+stays readable there even after you delete it. `add` rejects a `--format` that
+looks like it contains a key and asks you to rotate it.
+
 ### Other commands
 
 | Command | What it does |

@@ -193,6 +193,14 @@ func cmdAdd(args []string) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
+	// Check the template before touching the vault or prompting: a real key
+	// typed into --format is already in shell history, so refuse early and
+	// tell the user to rotate it (see config.CheckAuthFormat).
+	if *format != "" {
+		if err := config.CheckAuthFormat(*format); err != nil {
+			return err
+		}
+	}
 
 	svc := config.Service{Name: name}
 	if preset, ok := config.Presets()[name]; ok {
