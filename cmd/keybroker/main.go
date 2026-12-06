@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,7 +40,7 @@ Usage:
   keybroker env                       Print base-URL exports for your shell
   keybroker remove <name>             Delete a service and its key
   keybroker run                       Start the local broker (asks for the passphrase)
-  keybroker verify-audit              Check the audit log has not been tampered with
+  keybroker verify-audit [--show]     Check the audit log; --show prints the entries as a table
 
 Presets: openai, anthropic, github (read-only by default)
 Custom:  keybroker add myapi --upstream https://api.example.com --header Authorization \
@@ -75,7 +76,7 @@ func main() {
 	case "run":
 		err = cmdRun()
 	case "verify-audit":
-		err = cmdVerifyAudit()
+		err = cmdVerifyAudit(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	default:
@@ -601,16 +602,27 @@ func cmdRun() error {
 	return nil
 }
 
-func cmdVerifyAudit() error {
+func cmdVerifyAudit(args []string) error {
+	show, err := parseVerifyAuditFlags(args)
+	if err != nil {
+		return err
+	}
 	p, err := getPaths()
 	if err != nil {
 		return err
 	}
-	_, v, err := loadAll(p)
+	cfg, v, err := loadAll(p)
 	if err != nil {
 		return err
 	}
 	defer v.Close()
+	if show {
+		loc, err := cfg.Location()
+		if err != nil {
+			return err
+		}
+		return showAuditLog(os.Stdout, p.audit, v.Data.AuditKey, loc)
+	}
 	n, err := audit.Verify(p.audit, v.Data.AuditKey)
 	if errors.Is(err, os.ErrNotExist) {
 		fmt.Println("No audit log yet.")
@@ -621,4 +633,20 @@ func cmdVerifyAudit() error {
 	}
 	fmt.Printf("Audit log OK: %d entries, chain intact.\n", n)
 	return nil
+}
+
+// parseVerifyAuditFlags parses verify-audit arguments. verify-audit takes
+// no positional arguments and one flag; anything else is an error that
+// names the problem and shows the usage line.
+func parseVerifyAuditFlags(args []string) (bool, error) {
+	fs := flag.NewFlagSet("verify-audit", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // the error returned below already shows the usage line
+	show := fs.Bool("show", false, "print the verified audit entries as a table")
+	if err := fs.Parse(args); err != nil {
+		return false, fmt.Errorf("%w; usage: keybroker verify-audit [--show]", err)
+	}
+	if fs.NArg() > 0 {
+		return false, fmt.Errorf("unexpected argument %q; usage: keybroker verify-audit [--show]", fs.Arg(0))
+	}
+	return *show, nil
 }
