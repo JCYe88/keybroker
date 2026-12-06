@@ -136,6 +136,39 @@ the provider on the first real request.
 Files live in `~/.keybroker/` (override with `KEYBROKER_HOME`): `config.json`,
 `vault.json`, `audit.log` and `usage.json`, all mode `0600` in a `0700` folder.
 
+### Daily cap reset time
+
+Daily request caps reset at midnight in your time zone. By default that is the
+computer's local zone. To pin a specific zone, add a top-level `timezone` field
+to `~/.keybroker/config.json` with an IANA time zone name:
+
+```json
+{
+  "version": 1,
+  "listen": "127.0.0.1:8787",
+  "timezone": "America/Los_Angeles",
+  "services": { ... }
+}
+```
+
+To find your IANA name on macOS or Linux, run `readlink /etc/localtime`; it ends
+with the name, for example `.../zoneinfo/America/Los_Angeles`. Unknown names,
+path-like values and `"Local"` fail validation and the broker refuses to start;
+remove the field to use the computer's zone instead.
+
+`keybroker list` prints when the caps reset, for example:
+
+```
+Daily caps reset at 00:00 America/Los_Angeles (in 6h 12m).
+openai
+  upstream: https://api.openai.com (key pinned to this host)
+...
+```
+
+With `timezone` unset the first line reads
+`Daily caps reset at 00:00 this computer's time (PST, in 6h 12m).` The line only
+appears when at least one service has a daily cap.
+
 ---
 
 ## Security design
@@ -192,6 +225,14 @@ broker as a separate OS user. Both are on the roadmap.
   agent can make those calls, up to the cap. Keep rules tight.
 - **Caps count requests, not dollars or tokens.** Also set spend limits at the
   provider.
+- **With `timezone` empty, the broker uses the computer's zone, which the `TZ`
+  environment variable can change.** A process started with a different `TZ`
+  resets caps at a different midnight. Set `timezone` in config.json to pin the
+  reset time.
+- **On upgrade day, or right after editing `timezone`, today's counts can reset
+  once, early.** The usage file records only a day key; when the key changes for
+  any reason other than midnight, counts restart from zero that day. After that,
+  resets happen at local midnight as expected.
 - **`add` sends the key once to the service's own upstream** (the pinned host)
   to check it, unless `--no-verify` is set. A passing check only proves the
   verify endpoint accepted the key, not that the key is scoped or limited the

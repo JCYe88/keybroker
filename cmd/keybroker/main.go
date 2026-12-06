@@ -23,6 +23,10 @@ import (
 	"keybroker/internal/fsutil"
 	"keybroker/internal/prompt"
 	"keybroker/internal/vault"
+
+	// Embeds the IANA time zone database so config.Load validates timezone
+	// the same way on every OS, even where the system database is missing.
+	_ "time/tzdata"
 )
 
 const usage = `keybroker: let AI agents use your API keys without ever seeing them.
@@ -436,15 +440,22 @@ func cmdList() error {
 	if err != nil {
 		return err
 	}
-	u, err := broker.LoadUsage(p.usage)
+	loc, err := cfg.Location()
 	if err != nil {
 		return err
+	}
+	now := time.Now()
+	u, err := broker.LoadUsage(p.usage, loc)
+	if err != nil {
+		return err
+	}
+	if line := capsResetLine(cfg, now, u.ResetsAt(now)); line != "" {
+		fmt.Println(line)
 	}
 	if len(cfg.Services) == 0 {
 		fmt.Println("No services yet. Try `keybroker add openai`.")
 		return nil
 	}
-	now := time.Now()
 	for _, n := range cfg.Names() {
 		s := cfg.Services[n]
 		capS := "no cap"
@@ -458,6 +469,30 @@ func cmdList() error {
 		}
 	}
 	return nil
+}
+
+// capsResetLine is the `list` header line telling the user when daily caps
+// reset and the countdown from now to the reset. It returns "" when no
+// service has a daily cap, so nothing prints for configurations that have no
+// caps to reset. Pure function of its arguments so tests can pin the clock.
+func capsResetLine(cfg *config.Config, now, resetAt time.Time) string {
+	hasCap := false
+	for _, s := range cfg.Services {
+		if s.DailyRequestCap > 0 {
+			hasCap = true
+			break
+		}
+	}
+	if !hasCap {
+		return ""
+	}
+	d := resetAt.Sub(now)
+	hours := int(d.Hours())
+	minutes := int(d.Minutes()) - hours*60
+	if cfg.Timezone == "" {
+		return fmt.Sprintf("Daily caps reset at 00:00 this computer's time (%s, in %dh %dm).", resetAt.Format("MST"), hours, minutes)
+	}
+	return fmt.Sprintf("Daily caps reset at 00:00 %s (in %dh %dm).", cfg.Timezone, hours, minutes)
 }
 
 func cmdEnv() error {
@@ -532,7 +567,11 @@ func cmdRun() error {
 		return err
 	}
 	defer log.Close()
-	u, err := broker.LoadUsage(p.usage)
+	loc, err := cfg.Location()
+	if err != nil {
+		return err
+	}
+	u, err := broker.LoadUsage(p.usage, loc)
 	if err != nil {
 		return err
 	}

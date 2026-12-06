@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"keybroker/internal/audit"
 	"keybroker/internal/config"
@@ -75,7 +76,7 @@ func newHarness(t *testing.T, mutate func(*config.Service), handler http.Handler
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { log.Close() })
-	u, err := LoadUsage(filepath.Join(dir, "usage.json"))
+	u, err := LoadUsage(filepath.Join(dir, "usage.json"), time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,6 +206,40 @@ func TestDailyCap(t *testing.T) {
 	}
 	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("3rd request: want 429, got %d", rec.Code)
+	}
+	if h.hits.Load() != 2 {
+		t.Fatalf("upstream hits = %d, want 2", h.hits.Load())
+	}
+}
+
+// TestDailyCapHoldsAcrossUTCDateChange proves the cap counts the local day,
+// not the UTC day: a service at its cap in Los_Angeles keeps returning 429
+// after 00:00 UTC (16:00 PST, still the same local day) and the upstream
+// receives no extra request.
+func TestDailyCapHoldsAcrossUTCDateChange(t *testing.T) {
+	h := newHarness(t, func(s *config.Service) { s.DailyRequestCap = 2 }, nil)
+	// Build a Usage in Los Angeles directly, like the harness does, but with
+	// the zone caps must reset in.
+	la, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := LoadUsage(filepath.Join(h.t.TempDir(), "usage-la.json"), la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.b.usage = u
+	h.b.now = func() time.Time { return time.Date(2026, 12, 6, 15, 30, 0, 0, la) }
+
+	for i := 0; i < 2; i++ {
+		if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != 200 {
+			t.Fatalf("request %d: got %d", i, rec.Code)
+		}
+	}
+	// 16:30 PST on 2026-12-06 is 00:30 UTC on 2026-12-07.
+	h.b.now = func() time.Time { return time.Date(2026, 12, 6, 16, 30, 0, 0, la) }
+	if rec := h.do("GET", "/s/openai/v1/models", h.bearer()); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("after 00:00 UTC: want 429, got %d", rec.Code)
 	}
 	if h.hits.Load() != 2 {
 		t.Fatalf("upstream hits = %d, want 2", h.hits.Load())
