@@ -52,7 +52,9 @@ by hand.
 
 * `sha256sum -c --ignore-missing SHA256SUMS`: the archive you downloaded is
   byte-for-byte the file on the release page.
-* `gh attestation verify`: the archive was built by the release workflow in
-  this repository, from the commit the tag points at, on GitHub's runners.
+* `gh attestation verify`: the archive was built by this repository's release
+  workflow on GitHub's runners. The check does not prove which commit or tag
+  was built. The attestation output lists the workflow ref (for example
+  `release.yml@refs/tags/v0.1.0`); compare it with the tag you are releasing.
   Checksums alone cannot prove this; a tampered release page could carry a
   matching tampered SHA256SUMS.
