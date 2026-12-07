@@ -65,13 +65,12 @@ keybroker version
 brew install JCYe88/keybroker/keybroker
 ```
 
-Available once the tap repository is published (the formula is updated by
-hand with each release).
-
 Release archives carry GitHub build attestations that prove each one was
-built by this repository's release workflow, from the tagged commit, on
-GitHub's runners. Verify them with the `gh attestation verify` command above:
-the checksums alone do not prove that. There are no Windows binaries in
+built by this repository's release workflow on GitHub's runners. Verify them
+with the `gh attestation verify` command above: the checksums alone do not
+prove that. The verify output shows the workflow ref (for example
+`release.yml@refs/tags/v0.1.0`); check that it matches the version you
+downloaded. There are no Windows binaries in
 v0.1; the Linux build may work under WSL, but this is untested.
 
 ### Build from source
