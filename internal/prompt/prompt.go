@@ -1,8 +1,10 @@
 // Package prompt reads passphrases and secrets from the terminal without echo.
 //
-// Uses `stty` on macOS/Linux so the project has zero third-party
-// dependencies. When stdin is not a terminal (scripts, tests) it reads a
-// line from stdin instead.
+// On macOS and Linux it uses `stty` so the project keeps zero third-party
+// dependencies. On Windows it clears the console's ENABLE_ECHO_INPUT flag with
+// GetConsoleMode/SetConsoleMode (golang.org/x/sys/windows, KB-017) and restores
+// the previous mode on every exit path. When stdin is not a terminal (scripts,
+// tests) it reads a line from stdin instead.
 package prompt
 
 import (
@@ -11,29 +13,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 )
 
 var stdin = bufio.NewReader(os.Stdin)
 
-// Hidden prints label to stderr and reads one line without echoing it.
-func Hidden(label string) (string, error) {
-	fmt.Fprint(os.Stderr, label)
-	tty := isTerminal()
-	if tty {
-		if err := stty("-echo"); err == nil {
-			defer func() {
-				if err := stty("echo"); err != nil {
-					fmt.Fprintln(os.Stderr, "warning: could not re-enable terminal echo; run: stty echo")
-				}
-				fmt.Fprintln(os.Stderr)
-			}()
-		}
-	} else if runtime.GOOS == "windows" {
-		fmt.Fprint(os.Stderr, "(warning: input may be visible) ")
-	}
+// readLine reads one \n-terminated line from stdin and trims the newline. A
+// bare EOF with no data is an empty line, not an error.
+func readLine() (string, error) {
 	line, err := stdin.ReadString('\n')
 	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
 		return "", fmt.Errorf("read input: %w", err)
@@ -49,18 +36,4 @@ func Line(label string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(line), nil
-}
-
-func isTerminal() bool {
-	if runtime.GOOS == "windows" {
-		return false
-	}
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
-
-func stty(arg string) error {
-	cmd := exec.Command("stty", arg)
-	cmd.Stdin = os.Stdin
-	return cmd.Run()
 }

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"keybroker/internal/fsutil"
 )
 
 const testIter = 100_000 // lower than production to keep tests fast, still above the floor
@@ -56,7 +58,11 @@ func TestHeaderTamperingDetected(t *testing.T) {
 	json.Unmarshal(raw, &m)
 	m["iterations"] = 100_001 // still above the floor, but not what the vault was sealed with
 	raw, _ = json.Marshal(m)
-	os.WriteFile(path, raw, 0o600)
+	// Write through the atomic writer so the file keeps its private DACL on
+	// Windows; the test is about header authentication, not file permissions.
+	if err := fsutil.WriteFileAtomic(path, raw); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Unlock(path, "correct horse battery"); err == nil {
 		t.Fatal("edited header should fail authentication")
 	}
@@ -72,7 +78,9 @@ func TestWeakIterationsRefused(t *testing.T) {
 	json.Unmarshal(raw, &m)
 	m["iterations"] = 1
 	raw, _ = json.Marshal(m)
-	os.WriteFile(path, raw, 0o600)
+	if err := fsutil.WriteFileAtomic(path, raw); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Unlock(path, "correct horse battery"); err == nil {
 		t.Fatal("weakened KDF should be refused")
 	}
@@ -83,7 +91,7 @@ func TestUnsafePermissionsRefused(t *testing.T) {
 	if _, err := Create(path, "correct horse battery", testIter); err != nil {
 		t.Fatal(err)
 	}
-	os.Chmod(path, 0o644)
+	loosen(t, path)
 	if _, err := Unlock(path, "correct horse battery"); err == nil {
 		t.Fatal("world-readable vault should be refused")
 	}

@@ -12,8 +12,11 @@
 // passphrase. The socket lives in a 0700 home directory and is chmod 0600,
 // so only the owner can connect; on linux the broker also reads the peer's
 // UID and refuses anyone else (peer_linux.go), and elsewhere the
-// permissions are the whole check (peer_other.go). Nothing here stores the
-// passphrase: it is used to open the vault and then wiped from memory.
+// permissions are the whole check (peer_other.go). On Windows the socket is
+// an AF_UNIX socket protected by the private, owner-only ACL of the home
+// directory (decision D4); there is no peer-credential check there, so the
+// directory ACL is the whole check. Nothing here stores the passphrase: it
+// is used to open the vault and then wiped from memory.
 package control
 
 import (

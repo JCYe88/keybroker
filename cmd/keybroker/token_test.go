@@ -20,9 +20,7 @@ import (
 func tokenTestConfig(t *testing.T) paths {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	privateDir(t, dir)
 	p := paths{
 		dir:    dir,
 		config: filepath.Join(dir, "config.json"),
@@ -259,9 +257,7 @@ func TestTokenRevoke(t *testing.T) {
 // revoked dates; a service without agents prints exactly as before.
 func TestListPerAgent(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	privateDir(t, dir)
 	t.Setenv("KEYBROKER_HOME", dir)
 	p := paths{
 		dir:    dir,

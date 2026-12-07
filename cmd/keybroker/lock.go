@@ -10,6 +10,7 @@ import (
 	"keybroker/internal/broker"
 	"keybroker/internal/config"
 	"keybroker/internal/control"
+	"keybroker/internal/fsutil"
 	"keybroker/internal/prompt"
 	"keybroker/internal/vault"
 )
@@ -43,10 +44,9 @@ func lockWithWriter(w io.Writer) error {
 		return err
 	}
 	if _, err := os.Stat(p.dir); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(p.dir, 0o700); err != nil {
-			return err
-		}
-		if err := os.Chmod(p.dir, 0o700); err != nil {
+		// The home is created here, so make it private: 0700 on Unix, a private
+		// DACL on Windows (decision D3).
+		if err := fsutil.EnsurePrivateDir(p.dir); err != nil {
 			return err
 		}
 	}

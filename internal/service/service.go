@@ -38,7 +38,7 @@ var executable = os.Executable
 // command for the user to run. Refuses on non-macOS platforms.
 func Install() error {
 	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("start at login is macOS only for now")
+		return notSupportedError()
 	}
 	exe, err := executable()
 	if err != nil {
@@ -80,7 +80,7 @@ func Install() error {
 // plist. Like Install it does not run launchctl.
 func Uninstall() error {
 	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("start at login is macOS only for now")
+		return notSupportedError()
 	}
 	dir, err := launchAgentsDir()
 	if err != nil {

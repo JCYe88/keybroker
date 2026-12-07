@@ -88,8 +88,10 @@ func TestUninstallRemovesPlist(t *testing.T) {
 // TestNonDarwinRefuses covers the non-darwin half of AC9. On darwin the
 // runtime guard never fires, so the test asserts the guard exists and the
 // message is exact; the real refusal path is the one other platforms hit.
+// The expected message is the platform's own notSupportedMessage, so this is
+// correct on macOS, Linux and Windows (KB-017 gives Windows its own D6 text).
 func TestNonDarwinRefuses(t *testing.T) {
-	const want = "start at login is macOS only for now"
+	want := notSupportedMessage
 	if runtime.GOOS == "darwin" {
 		// The guard is runtime.GOOS-based; on this machine it cannot fire.
 		// Assert the message contract instead so a typo fails here.

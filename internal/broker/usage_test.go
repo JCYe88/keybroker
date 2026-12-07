@@ -394,7 +394,13 @@ func TestDefaultTokenChargesNoAgentKey(t *testing.T) {
 			t.Errorf("default-token request wrote agent-style key %q", key)
 		}
 	}
-	if got := bu.countToday("openai", now); got == 0 {
+	// The broker charges a request against the real clock (b.now is time.Now),
+	// so check the charge against today in the usage zone rather than the fixed
+	// date above. The fixed date still pins the plain Take above, which writes
+	// its own Usage. This matches the sibling tests that read counts with
+	// time.Now(); the previous fixed-date check only passed when the machine's
+	// date happened to equal it.
+	if got := bu.countToday("openai", time.Now().In(la)); got == 0 {
 		t.Error("the default token did not charge the service counter")
 	}
 }

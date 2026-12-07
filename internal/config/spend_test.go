@@ -2,10 +2,11 @@ package config
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"keybroker/internal/fsutil"
 )
 
 // TestParseDecimalMicroUSD pins the money parser: valid decimal strings
@@ -198,7 +199,9 @@ func preKB010ConfigJSON() string {
 // spend cap is opt-in; an old config behaves exactly as before.
 func TestLoadPreKB010ConfigUnchanged(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte(preKB010ConfigJSON()), 0o600); err != nil {
+	// Write through the atomic writer so the file keeps its private DACL on
+	// Windows; Load checks the file is private.
+	if err := fsutil.WriteFileAtomic(path, []byte(preKB010ConfigJSON())); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := Load(path)

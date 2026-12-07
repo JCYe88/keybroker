@@ -23,9 +23,7 @@ import (
 func emptyHome(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	privateDir(t, dir)
 	t.Setenv("KEYBROKER_HOME", dir)
 	t.Cleanup(func() {
 		entries, rerr := os.ReadDir(dir)

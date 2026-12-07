@@ -40,9 +40,7 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 func decoyTestConfig(t *testing.T, labels ...string) paths {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	privateDir(t, dir)
 	p := paths{
 		dir:    dir,
 		config: filepath.Join(dir, "config.json"),
