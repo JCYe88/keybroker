@@ -37,11 +37,12 @@ The CI workflow and the release workflow's `test` job both run
 govulncheck (`go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...`). It
 reports only Go standard library or module vulnerabilities whose affected
 functions keybroker's code actually reaches, and exits non-zero on any
-finding. A failure usually means a CVE in the Go standard library: bump the
-Go version in go.mod, or wait for a patch release. To update the pinned
-govulncheck version, change `@v1.10.0` in the two workflow files; the Go
-checksum database verifies the tool download, and nothing goes into
-go.mod or go.sum.
+finding. A failure usually means a CVE in the Go standard library. CI builds
+with the `toolchain` line in go.mod; when govulncheck reports a standard
+library fix, raise that line to the fixed Go release
+(`go mod edit -toolchain=go1.X.Y`). To update the pinned govulncheck
+version, change `@v1.10.0` in the two workflow files; the Go checksum
+database verifies the tool download, and nothing goes into go.mod or go.sum.
 
 ## Rules
 
