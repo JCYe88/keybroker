@@ -271,12 +271,16 @@ func TestListPerAgent(t *testing.T) {
 		usage:  filepath.Join(dir, "usage.json"),
 	}
 	now := time.Now()
-	loc, err := time.LoadLocation("")
+	cfg := config.New()
+	cfg.Timezone = ""
+	// The fixture's day key must be built in the same zone the code under
+	// test uses. cfg.Location() returns time.Local for the empty timezone;
+	// anything else makes the fixture land on the wrong day whenever the
+	// local date differs from the UTC date.
+	loc, err := cfg.Location()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.New()
-	cfg.Timezone = ""
 	_, openaiHash, err := broker.NewPhantom()
 	if err != nil {
 		t.Fatal(err)
