@@ -87,6 +87,9 @@ Audit entries show `"decision":"allow","status":401`, which reads as a contradic
 ### KB-014: migrate-env skips keys defined more than once (status: done)
 A key variable defined more than once in the .env file is skipped instead of migrating one value and leaving the other.
 
+### KB-016: Scan for known Go vulnerabilities in CI (status: in progress)
+The CI workflow and the release workflow's `test` job run govulncheck against `./...`; it fails the job on any reachable known vulnerability.
+
 ## v0.2: Agent safety
 - Windows support: hidden passphrase input, ACL checks, protected unlock socket, then Windows release builds (deferred by Joey, no Windows test machine).
 - Phone approval for risky actions (for example through ntfy or Telegram).
