@@ -143,6 +143,31 @@ func TestRegularFileAtPathRefused(t *testing.T) {
 	}
 }
 
+// TestListenRefusesNonPrivateHome is the attack test for the home-directory
+// check, and it runs on every OS. The socket lives in a home folder that is
+// NOT private (fsutil.MakeAccessible loosens it), so Listen must refuse, and
+// the error must name that home folder rather than ".". This proves the check
+// looks at the real home folder and not the working directory: the bug it
+// guards against derived the home with a Unix-only split on "/", which on
+// Windows returned "." and ran the checks against the working directory.
+func TestListenRefusesNonPrivateHome(t *testing.T) {
+	home := shortHome(t)
+	if err := fsutil.MakeAccessible(home); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "broker.sock")
+	_, err := Listen(path, &fakeHandler{})
+	if err == nil {
+		t.Fatal("Listen must refuse a socket in a non-private home folder")
+	}
+	if !strings.Contains(err.Error(), home) {
+		t.Errorf("error must name the home folder %q, got: %v", home, err)
+	}
+	if strings.Contains(err.Error(), `"."`) || strings.Contains(err.Error(), "control socket home: . ") {
+		t.Errorf("error must not point at \".\" (the working directory), got: %v", err)
+	}
+}
+
 // TestSymlinkAtPathRefused is AC2: a symlink at the socket path is refused,
 // never followed.
 func TestSymlinkAtPathRefused(t *testing.T) {
