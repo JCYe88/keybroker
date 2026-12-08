@@ -17,6 +17,7 @@ import (
 	"keybroker/internal/broker"
 	"keybroker/internal/config"
 	"keybroker/internal/control"
+	"keybroker/internal/fsutil"
 	"keybroker/internal/vault"
 )
 
@@ -31,16 +32,23 @@ const (
 )
 
 // shortHome returns a home directory short enough for the Unix socket path
-// on macOS, where sun_path caps at 104 bytes and t.TempDir paths run long.
+// on macOS, where sun_path caps at 104 bytes and t.TempDir paths run long. The
+// directory is created private (0700 on Unix, an owner-only ACL on Windows)
+// because control.Listen checks the home with fsutil.CheckPrivate.
 func shortHome(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "kb")
-	if err != nil {
+	// A unique path that does not exist yet, so EnsurePrivateDir creates it and
+	// applies the private permissions instead of leaving an existing directory.
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("kb%d-%d", os.Getpid(), shortHomeSeq.Add(1)))
+	if err := fsutil.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	return dir
 }
+
+// shortHomeSeq makes each shortHome call a unique directory name.
+var shortHomeSeq atomic.Int64
 
 type flowEnv struct {
 	p        paths
@@ -399,7 +407,7 @@ func TestReloadFailuresChangeNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(e.p.config, append(raw[:len(raw)-2], []byte("{invalid")...), 0o600); err != nil {
+		if err := fsutil.WriteFileAtomic(e.p.config, append(raw[:len(raw)-2], []byte("{invalid")...)); err != nil {
 			t.Fatal(err)
 		}
 		resp := e.op(t, control.OpReload, sentinelPass)

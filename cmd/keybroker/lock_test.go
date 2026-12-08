@@ -58,13 +58,7 @@ func TestCmdLockTwiceKeepsIDAndMode(t *testing.T) {
 		t.Error("lock file changed on the second run; the id must be kept")
 	}
 
-	info, err := os.Stat(lockPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("lock file mode = %o, want 0600", perm)
-	}
+	assertPrivate(t, lockPath, 0o600)
 }
 
 // lockFixtureHome writes config.json with the given services and a vault
@@ -152,13 +146,7 @@ func TestCmdUnlockWritesProofAndRemovesLock(t *testing.T) {
 		t.Error("lock file still present after unlock")
 	}
 	raw := mustReadFile(t, p.unlock)
-	info, err := os.Stat(p.unlock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("unlock file mode = %o, want 0600", perm)
-	}
+	assertPrivate(t, p.unlock, 0o600)
 	// The proof must verify against the vault's audit key, the same key
 	// the broker holds after it unlocks the vault with the passphrase.
 	v, err := vault.Unlock(p.vault, "test-passphrase-12")
@@ -286,13 +274,7 @@ func TestLockCreatesHomeDir(t *testing.T) {
 	if err := lockWithWriter(&out); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(missing)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o700 {
-		t.Errorf("home dir mode = %o, want 0700", perm)
-	}
+	assertPrivate(t, missing, 0o700)
 	if _, err := os.Stat(filepath.Join(missing, "lock")); err != nil {
 		t.Errorf("lock file not created: %v", err)
 	}

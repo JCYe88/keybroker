@@ -12,8 +12,11 @@
 // passphrase. The socket lives in a 0700 home directory and is chmod 0600,
 // so only the owner can connect; on linux the broker also reads the peer's
 // UID and refuses anyone else (peer_linux.go), and elsewhere the
-// permissions are the whole check (peer_other.go). Nothing here stores the
-// passphrase: it is used to open the vault and then wiped from memory.
+// permissions are the whole check (peer_other.go). On Windows the socket is
+// an AF_UNIX socket protected by the private, owner-only ACL of the home
+// directory (decision D4); there is no peer-credential check there, so the
+// directory ACL is the whole check. Nothing here stores the passphrase: it
+// is used to open the vault and then wiped from memory.
 package control
 
 import (
@@ -25,6 +28,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"time"
 
 	"keybroker/internal/fsutil"
@@ -90,7 +94,12 @@ type Server struct {
 // Listen prepares and starts the control socket at path.
 //
 // Checks, in order, and the threat each defends against:
-//   - The home directory must exist, be 0700 and owned by the current user
+//   - The socket path must sit inside a real home folder: filepath.Dir(path)
+//     may not be empty or ".". Threat: a bare socket path would make the
+//     checks below run against the working directory instead of the home, so
+//     the owner and permission checks would protect the wrong folder. The
+//     guard refuses rather than check the wrong directory (fail closed).
+//   - The home directory must exist, be private and owned by the current user
 //     (fsutil helpers). Threat: another user's process connecting to the
 //     socket.
 //   - If path already exists it must be a socket. A regular file, symlink,
@@ -105,7 +114,14 @@ type Server struct {
 // After the listen succeeds the socket is chmod 0600 so only the owner can
 // connect even if the home directory permissions were loosened later.
 func Listen(path string, h Handler) (*Server, error) {
-	dir := dirOf(path)
+	dir := filepath.Dir(path)
+	// Fail closed: the socket path must sit inside a real home folder. An empty
+	// or "." directory means the path carried no directory component, so the
+	// checks below would run against the working directory instead of the home;
+	// refuse rather than check the wrong folder.
+	if dir == "" || dir == "." {
+		return nil, fmt.Errorf("control socket path %q is not inside a home folder", path)
+	}
 	if err := fsutil.CheckPrivate(dir); err != nil {
 		return nil, fmt.Errorf("control socket home: %w", err)
 	}
@@ -306,13 +322,4 @@ func clearStaleSocket(path string) error {
 		return fmt.Errorf("remove stale control socket %s: %w", path, err)
 	}
 	return nil
-}
-
-func dirOf(path string) string {
-	for i := len(path) - 1; i >= 0; i-- {
-		if path[i] == '/' {
-			return path[:i]
-		}
-	}
-	return "."
 }

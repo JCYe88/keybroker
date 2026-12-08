@@ -19,9 +19,7 @@ import (
 // touches nothing under KEYBROKER_HOME. The key value is an obvious fake.
 func TestAddRejectsFormatBeforeAnyPrompt(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	privateDir(t, dir)
 	t.Setenv("KEYBROKER_HOME", dir)
 
 	badFormat := "Bearer sk-EXAMPLE-0000000000000000000000"
@@ -54,9 +52,7 @@ func TestAddRejectsFormatBeforeAnyPrompt(t *testing.T) {
 // vault, exactly as before.
 func TestAddWithoutFormatStillReachesLoadAll(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	privateDir(t, dir)
 	t.Setenv("KEYBROKER_HOME", dir)
 
 	err := cmdAdd([]string{"openai"})
@@ -73,9 +69,7 @@ func TestAddWithoutFormatStillReachesLoadAll(t *testing.T) {
 // writes nothing under KEYBROKER_HOME.
 func TestAddRejectsBadVerifyPathBeforeAnyPrompt(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	privateDir(t, dir)
 	t.Setenv("KEYBROKER_HOME", dir)
 
 	err := cmdAdd([]string{"openai", "--verify-path", "//evil.example/x"})
@@ -103,9 +97,7 @@ func TestAddRejectsBadVerifyPathBeforeAnyPrompt(t *testing.T) {
 // nothing, and that --no-verify lets the command reach loadAll.
 func TestAddCustomServiceNeedsVerifyDecision(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	privateDir(t, dir)
 	t.Setenv("KEYBROKER_HOME", dir)
 
 	err := cmdAdd([]string{"custom", "--upstream", "https://api.example.com", "--header", "Authorization", "--format", "Bearer {secret}", "--allow", "GET:/v1/"})
@@ -140,9 +132,7 @@ func TestAddCustomServiceNeedsVerifyDecision(t *testing.T) {
 func testHome(t *testing.T) (paths, *vault.Vault) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	privateDir(t, dir)
 	p := paths{
 		dir:    dir,
 		config: filepath.Join(dir, "config.json"),

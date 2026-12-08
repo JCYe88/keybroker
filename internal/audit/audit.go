@@ -17,6 +17,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"keybroker/internal/fsutil"
 )
 
 const genesis = "genesis"
@@ -62,12 +64,17 @@ type Log struct {
 
 // Open verifies the existing chain and opens the file for appending.
 // It refuses to continue if the existing log has been tampered with.
+//
+// The log file is created private (0600 on Unix, the private DACL on Windows)
+// so a log keybroker creates is never briefly readable by other users; an
+// existing log with loose permissions is refused rather than accepted or
+// re-permissioned (decision D3).
 func Open(path string, key []byte) (*Log, error) {
 	n, last, err := verifyChain(path, key, nil)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("audit log failed verification (possible tampering): %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := fsutil.OpenOrCreatePrivate(path)
 	if err != nil {
 		return nil, err
 	}

@@ -70,13 +70,16 @@ built by this repository's release workflow on GitHub's runners. Verify them
 with the `gh attestation verify` command above: the checksums alone do not
 prove that. The verify output shows the workflow ref (for example
 `release.yml@refs/tags/v0.1.0`); check that it matches the version you
-downloaded. There are no Windows binaries in
-v0.1; the Linux build may work under WSL, but this is untested.
+downloaded. There are no Windows release binaries yet; Windows support is
+experimental and tested only in CI (see [Windows](#windows-experimental)). The
+Linux build may work under WSL, but this is untested.
 
 ### Build from source
 
-Needs Go 1.24+. There are **zero third-party dependencies** (standard library
-only), so there's nothing for a supply-chain attacker to poison.
+Needs Go 1.24+. keybroker is standard-library code with one approved
+golang.org/x dependency (`golang.org/x/sys`, used only for the Windows ACL and
+console calls in KB-017), pinned to a released version and scanned by
+govulncheck in CI.
 
 ```bash
 go build -trimpath -o keybroker ./cmd/keybroker
@@ -482,8 +485,10 @@ socket path (it is left untouched). One JSON request line in, one JSON
 response line out; requests are capped at 4096 bytes with a 5 s deadline,
 one connection at a time, and a wrong passphrase costs the sender a 1 s
 delay. Nothing stores the passphrase. On linux the broker also checks the
-peer's UID; on macOS and elsewhere the 0700 directory plus the 0600 socket
-are the check (see the threat model).
+peer's UID; on macOS the `0700` directory plus the `0600` socket are the
+check, and on Windows the socket is an AF_UNIX socket protected by the home
+directory's ACL with no peer check (see [Windows](#windows-experimental)
+and the threat model).
 
 ### Start at login (macOS)
 
@@ -615,6 +620,42 @@ appears when at least one service has a daily cap.
 
 ---
 
+## Windows (experimental)
+
+Windows support is **experimental and tested only in CI**. There are no
+Windows release binaries yet; that is KB-018. Build from source with Go 1.24+
+if you want to try it. The Linux build may work under WSL, but this is
+untested.
+
+What works, and how:
+
+- **Permissions are NTFS ACLs, not Unix mode bits.** keybroker creates its home
+  folder, every secret file and the audit log with a private, protected DACL:
+  the current user, SYSTEM and BUILTIN\Administrators only, no inherited
+  entries. On startup it re-checks the ACL and refuses a home directory or file
+  that is not private, or whose ACL cannot be read (it fails closed). It never
+  rewrites the ACL of a path it did not create; it refuses instead.
+- **The passphrase prompt hides input** by clearing the console's
+  `ENABLE_ECHO_INPUT` flag and restoring the previous mode on every exit path.
+  If the mode cannot be changed it prints `(warning: input may be visible)`.
+- **The control socket is an AF_UNIX socket** protected by the home folder's
+  ACL. There is **no peer-credential check** on Windows (linux checks the peer's
+  UID; macOS and Windows rely on the directory ACL), so the home directory ACL
+  is the whole check. See the threat model.
+- **`keybroker service install|uninstall` is not supported on Windows yet.** It
+  exits non-zero and points you at `keybroker run` in a terminal.
+
+What CI cannot verify on Windows (it runs the test suite, but a runner is not a
+real desktop):
+
+- that the passphrase is really hidden in Windows Terminal, PowerShell or cmd;
+- that a real second Windows user is blocked from the home directory;
+- domain or Group Policy ACLs; Windows on ARM; older Windows versions;
+- antivirus and SmartScreen behaviour;
+- end-to-end use by a coding agent on Windows.
+
+---
+
 ## Security design
 
 Every item below is covered by a test (`go test ./...`) or was shown in the
@@ -638,7 +679,7 @@ end-to-end demo.
 | **No passphrase from env vars or files** | Agents reading the passphrase the same way they'd read `.env` |
 | **HMAC-chained audit log** (key held in the vault); broker refuses to start if the log was edited | Attackers quietly deleting or rewriting history |
 | **Panic button**: `lock` file checked per request, latched in memory; `unlock` proof MAC keyed with the vault's audit key | Stopping every request instantly when something looks wrong, without the attacker being able to undo it from files |
-| **Refuses files with group/other permissions** | Other users on the machine reading your vault or config |
+| **Refuses files other users can read or write** (Unix mode bits; NTFS ACLs on Windows: owner, protected DACL, only you / SYSTEM / Administrators) | Other users on the machine reading your vault or config |
 | **Atomic writes** | Crashes corrupting the vault or config |
 
 ### Why not the OS keychain?
@@ -662,7 +703,7 @@ broker as a separate OS user. Both are on the roadmap.
   requests already in flight can overshoot it (see known limits)
 - Leaked `.env` and config files, and edited audit logs
 - **A hijacked agent that must be stopped now: `keybroker lock` refuses every request with 423 until the passphrase holder runs `keybroker unlock`. An agent that deletes the lock file cannot unlock a running broker (the lock is latched in memory) and still needs the passphrase to start the broker
-- A broker started at login (`run --sealed`) serves nothing until the passphrase arrives over the control socket. The socket lives in the `0700` home directory and is `0600`; startup refuses a home directory that is not `0700` and owned by you, and refuses any non-socket file at the socket path. On linux the broker also reads the peer's UID and refuses a mismatch; on macOS and elsewhere it cannot (the standard library offers no peer-credential call there and keybroker adds no dependencies), so the directory and socket permissions are the only check. A wrong passphrase is answered after a 1 s delay, one connection is handled at a time, and nothing stores the passphrase
+- A broker started at login (`run --sealed`) serves nothing until the passphrase arrives over the control socket. The socket lives in the `0700` home directory and is `0600`; startup refuses a home directory that is not `0700` and owned by you, and refuses any non-socket file at the socket path. On linux the broker also reads the peer's UID and refuses a mismatch; on macOS it cannot (the standard library offers no peer-credential call there), and on Windows the socket is an AF_UNIX socket with **no peer check**, so on both of those the directory ACL (and the socket's own permissions on macOS) are the whole check. A wrong passphrase is answered after a 1 s delay, one connection is handled at a time, and nothing stores the passphrase
 
 **Not protected yet**
 - **Audit entries are not fsynced**, so a power cut can lose the last
@@ -694,8 +735,13 @@ broker as a separate OS user. Both are on the roadmap.
   vault until the first real request fails with a 401.
 - **Redaction only catches the exact key string**, not encoded versions such
   as base64. In streams it holds back a few bytes until the next chunk.
-- **Windows:** file-permission checks are skipped and the passphrase prompt
-  may echo. Use WSL for now.
+- **Windows support is experimental and tested only in CI.** There are no
+  Windows release binaries yet (KB-018). The control socket has no
+  peer-credential check there, so the home directory ACL is the whole check.
+  CI cannot confirm the passphrase is really hidden in a given terminal, that a
+  second Windows user is blocked, domain or Group Policy ACLs, Windows on ARM,
+  older Windows, antivirus or SmartScreen, or end-to-end agent use. See
+  [Windows (experimental)](#windows-experimental).
 - **Decoy detection only works when the decoy is sent to this broker.** A
   decoy used directly against the provider (bypassing the local broker)
   fails there and raises no alert here. The alert proves something read the
@@ -787,8 +833,8 @@ internal/config/      services, presets, validation (+ tests)
 internal/control/     private Unix socket: unlock, reload, status (+ tests)
 internal/service/     macOS LaunchAgents plist for start at login (+ tests)
 internal/envfile/     .env rewriting (+ tests)
-internal/prompt/      hidden terminal input (no dependencies)
-internal/fsutil/      atomic 0600 writes, permission checks
+internal/prompt/      hidden terminal input (stty on macOS/Linux, console API on Windows)
+internal/fsutil/      atomic writes, permission checks (Unix mode bits; NTFS ACLs on Windows)
 ```
 
 ## License

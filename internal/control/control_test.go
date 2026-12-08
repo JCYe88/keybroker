@@ -3,22 +3,31 @@ package control
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"keybroker/internal/fsutil"
 )
 
+// shortHomeSeq makes each shortHome call a unique directory name.
+var shortHomeSeq atomic.Int64
+
 // shortHome returns a home directory short enough for a Unix socket path on
-// macOS, where sun_path caps at 104 bytes and t.TempDir paths are long.
-// The spec allows this; it says so in the chunk report.
+// macOS, where sun_path caps at 104 bytes and t.TempDir paths are long. The
+// directory is created private (0700 on Unix, an owner-only ACL on Windows)
+// because Listen checks the home with fsutil.CheckPrivate and CheckOwnedByUser.
+// The spec allows the short path; it says so in the chunk report.
 func shortHome(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "kb")
-	if err != nil {
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("kb%d-%d", os.Getpid(), shortHomeSeq.Add(1)))
+	if err := fsutil.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
@@ -88,6 +97,9 @@ func send(t *testing.T, srv *Server, req Request) Response {
 }
 
 // TestSocketPermsAre0600 is AC2: the socket file is 0600 once listening.
+// On Windows a socket file carries no Unix mode bits; the socket is protected
+// by the private home directory ACL instead (decision D4), so the 0600
+// assertion applies to Unix only. The socket-type check runs everywhere.
 func TestSocketPermsAre0600(t *testing.T) {
 	srv := startServer(t, &fakeHandler{state: "sealed"})
 	fi, err := os.Lstat(srv.path)
@@ -97,8 +109,10 @@ func TestSocketPermsAre0600(t *testing.T) {
 	if fi.Mode()&os.ModeSocket == 0 {
 		t.Fatalf("%s is not a socket (mode %v)", srv.path, fi.Mode())
 	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("socket perms %o, want 600", perm)
+	if socketPermsAre0600() {
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("socket perms %o, want 600", perm)
+		}
 	}
 }
 
@@ -126,6 +140,31 @@ func TestRegularFileAtPathRefused(t *testing.T) {
 	}
 	if string(raw) != string(content) {
 		t.Error("the refused file was modified")
+	}
+}
+
+// TestListenRefusesNonPrivateHome is the attack test for the home-directory
+// check, and it runs on every OS. The socket lives in a home folder that is
+// NOT private (fsutil.MakeAccessible loosens it), so Listen must refuse, and
+// the error must name that home folder rather than ".". This proves the check
+// looks at the real home folder and not the working directory: the bug it
+// guards against derived the home with a Unix-only split on "/", which on
+// Windows returned "." and ran the checks against the working directory.
+func TestListenRefusesNonPrivateHome(t *testing.T) {
+	home := shortHome(t)
+	if err := fsutil.MakeAccessible(home); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "broker.sock")
+	_, err := Listen(path, &fakeHandler{})
+	if err == nil {
+		t.Fatal("Listen must refuse a socket in a non-private home folder")
+	}
+	if !strings.Contains(err.Error(), home) {
+		t.Errorf("error must name the home folder %q, got: %v", home, err)
+	}
+	if strings.Contains(err.Error(), `"."`) || strings.Contains(err.Error(), "control socket home: . ") {
+		t.Errorf("error must not point at \".\" (the working directory), got: %v", err)
 	}
 }
 

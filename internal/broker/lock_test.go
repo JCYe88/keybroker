@@ -251,13 +251,12 @@ func TestBadUnlockProofsStayLocked(t *testing.T) {
 				if err := os.WriteFile(unlockPath, []byte(tc.raw), tc.perm); err != nil {
 					t.Fatal(err)
 				}
+				setPerm(t, unlockPath, tc.perm)
 			} else {
 				if err := WriteUnlock(unlockPath, tc.proof); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Chmod(unlockPath, tc.perm); err != nil {
-					t.Fatal(err)
-				}
+				setPerm(t, unlockPath, tc.perm)
 			}
 			stderr.Reset()
 			wantLockedResponse(t, h.do("GET", "/s/openai/v1/models", h.bearer()))
@@ -297,9 +296,7 @@ func TestUnparsableAndUnreadableLockFilesStayLocked(t *testing.T) {
 		}},
 		{name: "unsafe permissions", write: func(t *testing.T, path string) {
 			writeLockFile(t, path, id)
-			if err := os.Chmod(path, 0o644); err != nil {
-				t.Fatal(err)
-			}
+			setPerm(t, path, 0o644)
 		}},
 	}
 	for _, tc := range cases {

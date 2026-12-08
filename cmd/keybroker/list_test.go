@@ -11,6 +11,7 @@ import (
 
 	"keybroker/internal/broker"
 	"keybroker/internal/config"
+	"keybroker/internal/fsutil"
 )
 
 // fixedPST is a fixed zone for tests: never time.Local, never the real clock.
@@ -90,7 +91,9 @@ func TestLoadRejectsBadTimezone(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := strings.Replace(string(raw), "\"UTC\"", "\"Mars/Olympus\"", 1)
-	if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+	// Write through the atomic writer so the file keeps its private DACL on
+	// Windows; Load checks the file is private before it parses the timezone.
+	if err := fsutil.WriteFileAtomic(path, []byte(bad)); err != nil {
 		t.Fatal(err)
 	}
 	_, err = config.Load(path)

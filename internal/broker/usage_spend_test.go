@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 	"time"
 )
@@ -109,13 +110,33 @@ func TestChargeSpendZeroIsFree(t *testing.T) {
 // target: a temp file cannot be renamed over it), the cap check and the
 // request reservation return errors, and the broker denies the request
 // instead of running uncapped.
+//
+// On Windows the failure shows up earlier: reading a directory gives
+// "Incorrect function" instead of the Unix EISDIR-on-write, so LoadUsage
+// itself returns an error. That is still fail closed (the broker will not
+// serve uncapped), so the test asserts the error there and stops; the Unix
+// continuation, where LoadUsage succeeds and later operations fail, lives in
+// continueTestDirAtUsagePath.
 func TestDirectoryAtUsagePathDeniesRequests(t *testing.T) {
 	la := mustLA(t)
 	path := mkDirPath(t) // a directory standing in for an unwritable file
 	u, err := LoadUsage(path, la)
+	if goruntime.GOOS == "windows" {
+		if err == nil {
+			t.Error("LoadUsage on a directory: want error on Windows, got nil")
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
+	continueTestDirAtUsagePath(t, la, u)
+}
+
+// continueTestDirAtUsagePath is the Unix continuation: LoadUsage on the
+// directory succeeded, and the later operations must fail closed.
+func continueTestDirAtUsagePath(t *testing.T, la *time.Location, u *Usage) {
+	t.Helper()
 	now := laTime(t, 2026, time.December, 6, 12, 0, 0)
 	if _, err := u.TakeBoth("openai", 100, "", 0, now); err == nil {
 		t.Error("TakeBoth on an unwritable usage file: want error, got nil")

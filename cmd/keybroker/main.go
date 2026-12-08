@@ -174,10 +174,10 @@ func cmdInit() error {
 	if _, err := os.Stat(p.config); err == nil {
 		return fmt.Errorf("already initialised at %s", p.dir)
 	}
-	if err := os.MkdirAll(p.dir, 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(p.dir, 0o700); err != nil {
+	// Create the home private: 0700 on Unix, and on Windows a private, protected
+	// DACL when the directory is newly created (decision D3). An existing home is
+	// left as it is; the vault file keybroker writes into it is private regardless.
+	if err := fsutil.EnsurePrivateDir(p.dir); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Choose a vault passphrase (at least %d characters).\n", vault.MinPassphraseLen)
