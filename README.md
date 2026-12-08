@@ -29,10 +29,10 @@ and even there it can only do what your rules allow.
 
 ### Install from a release
 
-Every release page carries four archives (macOS and Linux, amd64 and arm64),
-each holding the `keybroker` binary, `LICENSE` and `README.md`, plus a
-`SHA256SUMS` file. Download the archive for your OS and `SHA256SUMS`, then
-check the download:
+Every release page carries six archives (macOS and Linux and Windows, amd64
+and arm64), each holding the `keybroker` binary (`keybroker.exe` on Windows),
+`LICENSE` and `README.md`, plus a `SHA256SUMS` file. Download the archive for
+your OS and `SHA256SUMS`, then check the download:
 
 ```bash
 # Linux
@@ -59,6 +59,29 @@ sudo mv keybroker /usr/local/bin/
 keybroker version
 ```
 
+On Windows, download `keybroker_<tag>_windows_amd64.zip` (or `_arm64.zip`)
+and `SHA256SUMS`, then verify the checksum in PowerShell:
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\keybroker_<tag>_windows_amd64.zip
+```
+
+Compare the printed hash with the matching line in `SHA256SUMS`. Then check
+the build attestation and extract:
+
+```powershell
+gh attestation verify .\keybroker_<tag>_windows_amd64.zip --repo JCYe88/keybroker
+Expand-Archive .\keybroker_<tag>_windows_amd64.zip
+.\keybroker.exe version
+```
+
+The Windows `.exe` is **not code-signed**: there is no Authenticode signature.
+Windows SmartScreen may warn when you run it. The GitHub attestation (the
+`gh attestation verify` command above) plus the SHA256 in `SHA256SUMS` are
+how to check that the binary came from this project's release workflow. The
+`windows/arm64` build is produced but **not tested**; no test runs on Windows
+ARM.
+
 ### Homebrew
 
 ```bash
@@ -70,9 +93,9 @@ built by this repository's release workflow on GitHub's runners. Verify them
 with the `gh attestation verify` command above: the checksums alone do not
 prove that. The verify output shows the workflow ref (for example
 `release.yml@refs/tags/v0.1.0`); check that it matches the version you
-downloaded. There are no Windows release binaries yet; Windows support is
-experimental and tested only in CI (see [Windows](#windows-experimental)). The
-Linux build may work under WSL, but this is untested.
+downloaded. Windows support is experimental and tested only in CI (see
+[Windows](#windows-experimental)). The Linux build may work under WSL, but
+this is untested.
 
 ### Build from source
 
@@ -622,10 +645,13 @@ appears when at least one service has a daily cap.
 
 ## Windows (experimental)
 
-Windows support is **experimental and tested only in CI**. There are no
-Windows release binaries yet; that is KB-018. Build from source with Go 1.24+
-if you want to try it. The Linux build may work under WSL, but this is
-untested.
+Windows support is **experimental and tested only in CI**. Release pages
+carry Windows archives (`keybroker_<tag>_windows_amd64.zip` and
+`_arm64.zip`); see [Install from a release](#install-from-a-release) for
+download, checksum and attestation steps. The `.exe` is not code-signed, so
+SmartScreen may warn (the attestation plus SHA256SUMS are how to check it).
+The `windows/arm64` archive is built but not tested; no test runs on Windows
+ARM. The Linux build may work under WSL, but this is untested.
 
 What works, and how:
 
@@ -735,13 +761,14 @@ broker as a separate OS user. Both are on the roadmap.
   vault until the first real request fails with a 401.
 - **Redaction only catches the exact key string**, not encoded versions such
   as base64. In streams it holds back a few bytes until the next chunk.
-- **Windows support is experimental and tested only in CI.** There are no
-  Windows release binaries yet (KB-018). The control socket has no
-  peer-credential check there, so the home directory ACL is the whole check.
-  CI cannot confirm the passphrase is really hidden in a given terminal, that a
-  second Windows user is blocked, domain or Group Policy ACLs, Windows on ARM,
-  older Windows, antivirus or SmartScreen, or end-to-end agent use. See
-  [Windows (experimental)](#windows-experimental).
+- **Windows support is experimental and tested only in CI.** Release pages
+carry Windows archives, but the `.exe` is not code-signed and SmartScreen
+behavior is unverified. The control socket has no peer-credential check
+there, so the home directory ACL is the whole check. The `windows/arm64`
+archive is built but untested. CI cannot confirm the passphrase is really
+hidden in a given terminal, that a second Windows user is blocked, domain or
+Group Policy ACLs, older Windows, antivirus or SmartScreen, or end-to-end
+agent use. See [Windows (experimental)](#windows-experimental).
 - **Decoy detection only works when the decoy is sent to this broker.** A
   decoy used directly against the provider (bypassing the local broker)
   fails there and raises no alert here. The alert proves something read the
