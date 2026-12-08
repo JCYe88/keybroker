@@ -1,0 +1,7 @@
+# Go tooling requires LF line endings: gofmt flags a file with CRLF as
+# unformatted, and the Windows CI runner checks files out with CRLF when
+# git's core.autocrlf is on (KB-017). Pinning eol=lf keeps every checkout
+# LF so `gofmt -l .` is clean on all three OSes.
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
