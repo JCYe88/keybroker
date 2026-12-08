@@ -192,90 +192,59 @@ func ensurePrivateDir(dir string) error {
 	return makePrivate(dir)
 }
 
-// makePrivate sets path's security descriptor to the private, protected DACL
-// of decision D2. It is called only on a path keybroker just created (a new
-// temp file, a new home directory, a new audit log), never on an existing one.
+// setDACLFromSDDL builds the DACL described by an SDDL string and applies it
+// to path by name with windows.SetNamedSecurityInfo. Setting the DACL by name
+// works for both files and directories and needs no second handle, which
+// CreateFile cannot open for a directory without FILE_FLAG_BACKUP_SEMANTICS.
+// Any error is returned so the caller fails closed.
+func setDACLFromSDDL(path, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return fmt.Errorf("build DACL for %s: %w", path, err)
+	}
+	// SetNamedSecurityInfo takes a DACL, not a full descriptor, so pull the
+	// DACL out of the descriptor built above.
+	abs, err := sd.ToAbsolute()
+	if err != nil {
+		return fmt.Errorf("resolve DACL for %s: %w", path, err)
+	}
+	dacl, _, err := abs.DACL()
+	if err != nil {
+		return fmt.Errorf("resolve DACL for %s: %w", path, err)
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil, nil, dacl, nil); err != nil {
+		return fmt.Errorf("set DACL on %s: %w", path, err)
+	}
+	return nil
+}
+
+// makePrivate sets path's DACL to the private, protected DACL of decision D2
+// (current user, SYSTEM and Administrators only). It is called only on a path
+// keybroker just created (a new temp file, a new home directory, a new audit
+// log), never on an existing one.
 func makePrivate(path string) error {
 	me, err := currentUserSID()
 	if err != nil {
 		return err
 	}
-	sd, err := windows.SecurityDescriptorFromString(privateSDDL(me.String()))
-	if err != nil {
-		return fmt.Errorf("build private DACL for %s: %w", path, err)
-	}
-	handle, err := windows.CreateFile(windows.StringToUTF16Ptr(path),
-		windows.READ_CONTROL|windows.WRITE_DAC,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
-		windows.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		return fmt.Errorf("open %s to set its DACL: %w", path, err)
-	}
-	defer windows.CloseHandle(handle)
-	if err := windows.SetKernelObjectSecurity(handle,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, sd); err != nil {
-		return fmt.Errorf("set private DACL on %s: %w", path, err)
-	}
-	return nil
+	return setDACLFromSDDL(path, privateSDDL(me.String()))
 }
 
 // setPrivateOnOpenFile gives the file at path the private DACL of decision D2
-// while f is still open, before any secret bytes are written to it. It first
-// tries makePrivate, which opens a second handle with FILE_SHARE_READ and
-// FILE_SHARE_WRITE; os.CreateTemp opens its file with the same share mode, so
-// the second handle normally succeeds. If that open fails the DACL is set
-// through the already-open handle f via windows.SetSecurityInfo, which needs no
-// second handle.
-func setPrivateOnOpenFile(path string, f *os.File) error {
-	if err := makePrivate(path); err == nil {
-		return nil
-	}
-	me, sidErr := currentUserSID()
-	if sidErr != nil {
-		return sidErr
-	}
-	sd, sdErr := windows.SecurityDescriptorFromString(privateSDDL(me.String()))
-	if sdErr != nil {
-		return fmt.Errorf("build private DACL for %s: %w", path, sdErr)
-	}
-	// SetSecurityInfo takes a DACL, not a full descriptor, so pull the DACL out
-	// of the descriptor built above.
-	abs, absErr := sd.ToAbsolute()
-	if absErr != nil {
-		return fmt.Errorf("resolve private DACL for %s: %w", path, absErr)
-	}
-	dacl, _, daclErr := abs.DACL()
-	if daclErr != nil {
-		return fmt.Errorf("resolve private DACL for %s: %w", path, daclErr)
-	}
-	if err := windows.SetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil, nil, dacl, nil); err != nil {
-		return fmt.Errorf("set private DACL on open %s: %w", path, err)
-	}
-	return nil
+// before any secret byte is written to it. It calls makePrivate, which sets the
+// DACL by name and works while the file is open. The error is returned so the
+// caller fails closed and never writes the secret to a file that is not yet
+// private.
+func setPrivateOnOpenFile(path string, _ *os.File) error {
+	return makePrivate(path)
 }
 
 // makeAccessible is the Windows side of MakeAccessible (test helper): grant
 // the Everyone group full control so CheckPrivate refuses the path.
 func makeAccessible(path string) error {
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;" + sidEveryone + ")")
-	if err != nil {
-		return fmt.Errorf("build Everyone DACL for %s: %w", path, err)
-	}
-	handle, err := windows.CreateFile(windows.StringToUTF16Ptr(path),
-		windows.READ_CONTROL|windows.WRITE_DAC,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
-		windows.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		return fmt.Errorf("open %s to loosen its DACL: %w", path, err)
-	}
-	defer windows.CloseHandle(handle)
-	if err := windows.SetKernelObjectSecurity(handle,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, sd); err != nil {
-		return fmt.Errorf("loosen DACL on %s: %w", path, err)
-	}
-	return nil
+	return setDACLFromSDDL(path, "D:P(A;;GA;;;"+sidEveryone+")")
 }
 
 // sidString renders a SID for an error message, falling back to a placeholder

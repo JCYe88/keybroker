@@ -26,10 +26,7 @@ func TestRoundTripAndWrongPassphrase(t *testing.T) {
 	if strings.Contains(string(raw), "sk-real") {
 		t.Fatal("secret stored in plaintext")
 	}
-	info, _ := os.Stat(path)
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("vault perms %o, want 600", info.Mode().Perm())
-	}
+	assertPrivate(t, path)
 	v2, err := Unlock(path, "correct horse battery")
 	if err != nil {
 		t.Fatal(err)

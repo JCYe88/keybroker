@@ -20,25 +20,44 @@ const (
 
 // applySDLSDDL builds a security descriptor from an SDDL string and applies it
 // to path as a protected DACL. It is the test-side counterpart of makePrivate:
-// it lets a test install an arbitrary, including unsafe, DACL.
+// it lets a test install an arbitrary, including unsafe, DACL. It goes through
+// the production setDACLFromSDDL so it works on both files and directories
+// (CreateFile cannot open a directory without FILE_FLAG_BACKUP_SEMANTICS).
 func applySDLSDDL(t *testing.T, path, sddl string) {
 	t.Helper()
-	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err := setDACLFromSDDL(path, sddl); err != nil {
+		t.Fatalf("apply SDDL %q to %s: %v", sddl, path, err)
+	}
+}
+
+// realAllowACEForUser builds the private DACL from the private SDDL and returns
+// its first ACCESS_ALLOWED ACE (the grant to the current user) as a real ACE
+// with a genuine trustee SID. The caller copies it to build other cases.
+func realAllowACEForUser(t *testing.T, me *windows.SID) *windows.ACCESS_ALLOWED_ACE {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(privateSDDL(me.String()))
 	if err != nil {
-		t.Fatalf("build SDDL %q: %v", sddl, err)
+		t.Fatalf("build private SDDL: %v", err)
 	}
-	handle, err := windows.CreateFile(windows.StringToUTF16Ptr(path),
-		windows.READ_CONTROL|windows.WRITE_DAC,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
-		windows.OPEN_EXISTING, 0, 0)
+	abs, err := sd.ToAbsolute()
 	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
+		t.Fatalf("make descriptor absolute: %v", err)
 	}
-	defer windows.CloseHandle(handle)
-	if err := windows.SetKernelObjectSecurity(handle,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, sd); err != nil {
-		t.Fatalf("set DACL on %s: %v", path, err)
+	dacl, _, err := abs.DACL()
+	if err != nil || dacl == nil {
+		t.Fatalf("read private DACL: err=%v nil=%v", err, dacl == nil)
 	}
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			t.Fatalf("GetAce %d: %v", i, err)
+		}
+		if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE {
+			return ace
+		}
+	}
+	t.Fatal("private DACL has no allow ACE")
+	return nil
 }
 
 // allowACETrustee returns the SID string of the first ACCESS_ALLOWED ACE in
@@ -190,8 +209,9 @@ func TestCheckOwnedByUserAcceptsOwnPath(t *testing.T) {
 // Building a real file whose DACL holds such an ACE is not practical here
 // (SDDL object and callback ACEs need object GUIDs and may not apply to a
 // file), so the decision is tested directly through the helper checkPrivate
-// uses. The allowed and denied types are checked at the same time to prove the
-// switch still accepts the two known types.
+// uses. The allow ACE comes from a real DACL built from the private SDDL, so
+// its trustee SID is genuine and the "current user passes" case is meaningful;
+// the unknown-type cases copy that ACE and change only the type byte.
 func TestCheckAceRefusesUnknownType(t *testing.T) {
 	me, err := currentUserSID()
 	if err != nil {
@@ -201,11 +221,11 @@ func TestCheckAceRefusesUnknownType(t *testing.T) {
 	admins, _ := windows.StringToSid(sidAdministrators)
 	path := `C:\keybroker\test`
 
-	// An allow ACE to the current user is accepted.
-	allowMe := &windows.ACCESS_ALLOWED_ACE{}
-	allowMe.Header.AceType = windows.ACCESS_ALLOWED_ACE_TYPE
-	if err := checkAce(path, allowMe, me, system, admins); err != nil {
-		t.Errorf("allow ACE for the current user must pass: %v", err)
+	// A real allow ACE for the current user, taken from a real DACL built from
+	// the private SDDL. Its trustee SID is genuine, so checkAce accepts it.
+	real := realAllowACEForUser(t, me)
+	if err := checkAce(path, real, me, system, admins); err != nil {
+		t.Errorf("real allow ACE for the current user must pass: %v", err)
 	}
 
 	// A deny ACE is skipped (it cannot widen access).
@@ -215,12 +235,13 @@ func TestCheckAceRefusesUnknownType(t *testing.T) {
 		t.Errorf("deny ACE must be skipped: %v", err)
 	}
 
-	// ACE types this check does not understand are refused, and the error names
-	// the path, the ACE type and the icacls fix.
+	// ACE types this check does not understand are refused: copy the real ACE
+	// and change only the type byte. The error names the path and the icacls
+	// fix.
 	for _, aceType := range []uint8{2, 3, 4, 5, 9, 0xFF} {
-		ace := &windows.ACCESS_ALLOWED_ACE{}
+		ace := *real
 		ace.Header.AceType = aceType
-		err := checkAce(path, ace, me, system, admins)
+		err := checkAce(path, &ace, me, system, admins)
 		if err == nil {
 			t.Errorf("ACE type %d must be refused, got nil", aceType)
 			continue
