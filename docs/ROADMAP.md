@@ -92,15 +92,15 @@ The CI workflow and the release workflow's `test` job run govulncheck against `.
 
 ## v0.2: Agent safety
 
-### KB-017: Run keybroker safely on Windows (status: in progress)
-- [ ] Real Windows `CheckPrivate` and `CheckOwnedByUser`: a path is private only when its owner is the current user, its DACL is protected, and every allow ACE belongs to the current user, SYSTEM or Administrators; anything else, and any ACL that cannot be read, fails closed.
-- [ ] Paths keybroker creates (home folder, secret files, audit log) get the private DACL; an existing path is never re-permissioned.
-- [ ] Hidden passphrase input on the Windows console (clear `ENABLE_ECHO_INPUT`, restore on every exit path).
-- [ ] The control socket stays an AF_UNIX socket protected by the home folder ACL; `service install|uninstall` refuses on Windows.
-- [ ] CI runs the test job on Linux, macOS and Windows.
+### KB-017: Run keybroker safely on Windows (status: done)
+- [x] Real Windows `CheckPrivate` and `CheckOwnedByUser`: a path is private only when its owner is the current user, its DACL is protected, and every allow ACE belongs to the current user, SYSTEM or Administrators; anything else, and any ACL that cannot be read, fails closed.
+- [x] Paths keybroker creates (home folder, secret files, audit log) get the private DACL; an existing path is never re-permissioned.
+- [x] Hidden passphrase input on the Windows console (clear `ENABLE_ECHO_INPUT`, restore on every exit path).
+- [x] The control socket stays an AF_UNIX socket protected by the home folder ACL; `service install|uninstall` refuses on Windows.
+- [x] CI runs the test job on Linux, macOS and Windows.
 
-### KB-018: Windows release builds (status: todo)
-Release builds for Windows (amd64, arm64) with checksums and attestations, after KB-017 lands and the Windows test job is green.
+### KB-018: Windows release builds (status: in progress)
+Release builds for Windows (amd64, arm64) with checksums and attestations, after KB-017 lands and the Windows test job is green. The `windows/arm64` archive is built but not tested (no test runs on Windows ARM); the README says so.
 
 - Phone approval for risky actions (for example through ntfy or Telegram).
 - Private prompt-injection check on tool results, running on a local model.
