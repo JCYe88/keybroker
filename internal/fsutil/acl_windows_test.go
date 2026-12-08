@@ -180,3 +180,56 @@ func TestCheckOwnedByUserAcceptsOwnPath(t *testing.T) {
 		t.Fatalf("CheckOwnedByUser on the test's own temp dir: %v", err)
 	}
 }
+
+// TestCheckAceRefusesUnknownType is the review-1 attack test. An ACE whose
+// type is not ACCESS_ALLOWED or ACCESS_DENIED (an object, callback, and so on)
+// is not understood by the SID comparison, so checkAce must refuse it rather
+// than let it through. checkPrivate calls checkAce for every ACE in the DACL,
+// so a refused ACE fails the whole check closed.
+//
+// Building a real file whose DACL holds such an ACE is not practical here
+// (SDDL object and callback ACEs need object GUIDs and may not apply to a
+// file), so the decision is tested directly through the helper checkPrivate
+// uses. The allowed and denied types are checked at the same time to prove the
+// switch still accepts the two known types.
+func TestCheckAceRefusesUnknownType(t *testing.T) {
+	me, err := currentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	system, _ := windows.StringToSid(sidSystem)
+	admins, _ := windows.StringToSid(sidAdministrators)
+	path := `C:\keybroker\test`
+
+	// An allow ACE to the current user is accepted.
+	allowMe := &windows.ACCESS_ALLOWED_ACE{}
+	allowMe.Header.AceType = windows.ACCESS_ALLOWED_ACE_TYPE
+	if err := checkAce(path, allowMe, me, system, admins); err != nil {
+		t.Errorf("allow ACE for the current user must pass: %v", err)
+	}
+
+	// A deny ACE is skipped (it cannot widen access).
+	deny := &windows.ACCESS_ALLOWED_ACE{}
+	deny.Header.AceType = windows.ACCESS_DENIED_ACE_TYPE
+	if err := checkAce(path, deny, me, system, admins); err != nil {
+		t.Errorf("deny ACE must be skipped: %v", err)
+	}
+
+	// ACE types this check does not understand are refused, and the error names
+	// the path, the ACE type and the icacls fix.
+	for _, aceType := range []uint8{2, 3, 4, 5, 9, 0xFF} {
+		ace := &windows.ACCESS_ALLOWED_ACE{}
+		ace.Header.AceType = aceType
+		err := checkAce(path, ace, me, system, admins)
+		if err == nil {
+			t.Errorf("ACE type %d must be refused, got nil", aceType)
+			continue
+		}
+		if !strings.Contains(err.Error(), path) {
+			t.Errorf("ACE type %d error must name the path: %v", aceType, err)
+		}
+		if !strings.Contains(err.Error(), "icacls") {
+			t.Errorf("ACE type %d error must give an icacls fix: %v", aceType, err)
+		}
+	}
+}

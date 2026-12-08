@@ -52,8 +52,9 @@ func currentUserSID() (*windows.SID, error) {
 // checkPrivate is the Windows side of CheckPrivate. It reads the object's
 // security descriptor and refuses unless all of decision D2 holds: the owner
 // is the current user, the DACL is protected (no inherited ACEs), a DACL is
-// present at all, and every ACCESS_ALLOWED ACE names the current user, SYSTEM
-// or BUILTIN\Administrators. Any other allow ACE, a missing DACL, an
+// present at all, and every ACE grants access only to the current user, SYSTEM
+// or BUILTIN\Administrators. A deny ACE only restricts and is skipped. Any
+// allow ACE to anyone else, an ACE of an unrecognized type, a missing DACL, an
 // unprotected DACL, or an ACL that cannot be read fails closed with an error
 // naming the path and an icacls command that fixes it.
 func checkPrivate(path string) error {
@@ -106,17 +107,47 @@ func checkPrivate(path string) error {
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
 			return fmt.Errorf("read ACE %d of %s: %w", i, path, err)
 		}
-		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
-			continue // deny ACEs only restrict; they cannot widen access
+		if err := checkAce(path, ace, me, system, admins); err != nil {
+			return err
 		}
-		trustee := (*windows.SID)(unsafe.Pointer(uintptr(unsafe.Pointer(&ace.SidStart))))
-		if trustee.Equals(me) || trustee.Equals(system) || trustee.Equals(admins) {
-			continue
-		}
-		return fmt.Errorf("%s grants access to %s, which is not you, SYSTEM or Administrators; run: icacls %q /inheritance:r /grant:r \"%s:(F)\" \"SYSTEM:(F)\" \"Administrators:(F)\"",
-			path, sidString(trustee), path, username())
 	}
 	return nil
+}
+
+// icaclsFix is the command an error message offers to rebuild a path's DACL as
+// the private, owner-only DACL of decision D2.
+func icaclsFix(path string) string {
+	return fmt.Sprintf("icacls %q /inheritance:r /grant:r \"%s:(F)\" \"SYSTEM:(F)\" \"Administrators:(F)\"", path, username())
+}
+
+// checkAce applies decision D2 to one ACE and returns a non-nil error when the
+// ACE must not be there. Threat: an allow ACE to anyone but the current user,
+// SYSTEM or Administrators would let another local account read or write the
+// secret path, and an allow ACE of a type this check does not understand
+// (object, callback, and so on) could grant access the SID comparison never
+// inspects. Both fail closed: only ACCESS_ALLOWED_ACE_TYPE is examined, only
+// ACCESS_DENIED_ACE_TYPE is skipped, and every other ACE type is refused.
+//
+// ace is the raw ACE returned by windows.GetAce; only its header type and, for
+// a plain allow ACE, its trustee SID are read.
+func checkAce(path string, ace *windows.ACCESS_ALLOWED_ACE, me, system, admins *windows.SID) error {
+	switch ace.Header.AceType {
+	case windows.ACCESS_ALLOWED_ACE_TYPE:
+		trustee := (*windows.SID)(unsafe.Pointer(uintptr(unsafe.Pointer(&ace.SidStart))))
+		if trustee.Equals(me) || trustee.Equals(system) || trustee.Equals(admins) {
+			return nil
+		}
+		return fmt.Errorf("%s grants access to %s, which is not you, SYSTEM or Administrators; run: %s",
+			path, sidString(trustee), icaclsFix(path))
+	case windows.ACCESS_DENIED_ACE_TYPE:
+		// A deny ACE only restricts access; it cannot widen it, so skip it.
+		return nil
+	default:
+		// An allow ACE of any other type (object, callback, ...) is not
+		// understood by this check. Fail closed rather than let it through.
+		return fmt.Errorf("%s has an ACE of unrecognized type %d, which this check cannot verify; run: %s",
+			path, ace.Header.AceType, icaclsFix(path))
+	}
 }
 
 // checkOwnedByUser is the Windows side of CheckOwnedByUser: the owner SID must
@@ -184,6 +215,43 @@ func makePrivate(path string) error {
 	if err := windows.SetKernelObjectSecurity(handle,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, sd); err != nil {
 		return fmt.Errorf("set private DACL on %s: %w", path, err)
+	}
+	return nil
+}
+
+// setPrivateOnOpenFile gives the file at path the private DACL of decision D2
+// while f is still open, before any secret bytes are written to it. It first
+// tries makePrivate, which opens a second handle with FILE_SHARE_READ and
+// FILE_SHARE_WRITE; os.CreateTemp opens its file with the same share mode, so
+// the second handle normally succeeds. If that open fails the DACL is set
+// through the already-open handle f via windows.SetSecurityInfo, which needs no
+// second handle.
+func setPrivateOnOpenFile(path string, f *os.File) error {
+	if err := makePrivate(path); err == nil {
+		return nil
+	}
+	me, sidErr := currentUserSID()
+	if sidErr != nil {
+		return sidErr
+	}
+	sd, sdErr := windows.SecurityDescriptorFromString(privateSDDL(me.String()))
+	if sdErr != nil {
+		return fmt.Errorf("build private DACL for %s: %w", path, sdErr)
+	}
+	// SetSecurityInfo takes a DACL, not a full descriptor, so pull the DACL out
+	// of the descriptor built above.
+	abs, absErr := sd.ToAbsolute()
+	if absErr != nil {
+		return fmt.Errorf("resolve private DACL for %s: %w", path, absErr)
+	}
+	dacl, _, daclErr := abs.DACL()
+	if daclErr != nil {
+		return fmt.Errorf("resolve private DACL for %s: %w", path, daclErr)
+	}
+	if err := windows.SetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil, nil, dacl, nil); err != nil {
+		return fmt.Errorf("set private DACL on open %s: %w", path, err)
 	}
 	return nil
 }

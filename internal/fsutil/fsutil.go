@@ -13,9 +13,10 @@ import (
 //
 // On Windows the temp file is given the private, protected DACL (owner, DACL
 // and protection only for the current user, SYSTEM and Administrators) before
-// the rename, so the secret file is never briefly world-readable through the
-// directory's inherited ACL. The DACL is set on the new temp file, never on an
-// existing path (decision D3).
+// any bytes are written to it, so the secret is never stored while the file
+// still carries the directory's inherited ACL. The DACL is set on the new temp
+// file, never on an existing path (decision D3). On Unix the 0600 mode is set
+// at creation, which is already private.
 func WriteFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
@@ -28,6 +29,13 @@ func WriteFileAtomic(path string, data []byte) error {
 		tmp.Close()
 		return err
 	}
+	// Make the new file private before a single byte of the secret is written.
+	// On Windows this sets the private DACL through a second handle, falling
+	// back to the open handle; on Unix the 0600 chmod above already did this.
+	if err := setPrivateOnOpenFile(tmpName, tmp); err != nil {
+		tmp.Close()
+		return err
+	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -37,11 +45,6 @@ func WriteFileAtomic(path string, data []byte) error {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
-	}
-	// Make the new file private before it becomes the real path. On Unix the
-	// 0600 chmod above already did this; on Windows this sets the private DACL.
-	if err := makePrivate(tmpName); err != nil {
 		return err
 	}
 	return os.Rename(tmpName, path)

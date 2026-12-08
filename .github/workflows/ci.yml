@@ -11,10 +11,11 @@ permissions:
 jobs:
   # The real test run, on every supported OS (KB-017). The repository ruleset
   # "protect main" requires a check named exactly `test`; that name is reported
-  # by the `test` gate job below, which needs this matrix. If a matrix leg
-  # fails or is cancelled the gate fails, so `test` never reports green while a
-  # leg is red, and it always reports (it runs even when a leg fails) instead
-  # of being skipped, which a required check would treat as not-passed.
+  # by the `test` gate job below, which needs this matrix. The gate requires
+  # this job's result to be `success`, so `test` reports green only when every
+  # leg passed; a leg that failed, was cancelled or was skipped makes `test`
+  # fail. The gate itself runs even when a leg fails (if: always) instead of
+  # being skipped, which a required check would treat as not-passed.
   test-matrix:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -61,8 +62,8 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           echo "test-matrix results: $NEEDS_JSON"
-          if [ "${{ contains(needs.*.result, 'failure') }}" = "true" ] || [ "${{ contains(needs.*.result, 'cancelled') }}" = "true" ]; then
-            echo "one or more test-matrix legs did not pass"
+          if [ "${{ needs.test-matrix.result }}" != "success" ]; then
+            echo "test-matrix did not succeed (result: ${{ needs.test-matrix.result }})"
             exit 1
           fi
           echo "all test-matrix legs passed"

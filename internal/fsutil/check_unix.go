@@ -56,6 +56,11 @@ func ensurePrivateDir(dir string) error {
 // no ACL to set.
 func makePrivate(_ string) error { return nil }
 
+// setPrivateOnOpenFile is a no-op on Unix: the file f was created 0600 by
+// WriteFileAtomic's os.CreateTemp plus chmod, which is already private. There
+// is no ACL to set and no second handle to open.
+func setPrivateOnOpenFile(_ string, _ *os.File) error { return nil }
+
 // makeAccessible is the Unix side of MakeAccessible: chmod 0644 so group and
 // other can read, which CheckPrivate then refuses.
 func makeAccessible(path string) error { return os.Chmod(path, 0o644) }
